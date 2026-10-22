@@ -1,540 +1,729 @@
-# Fintel — Institutional Financial Intelligence Platform
+# FIntel — Institutional Financial Intelligence & Multi-Agent Risk Reasoning Platform
 
-A financial intelligence platform built to institutional standards —
-designed for use inside large banking and asset management firms.
-Covers NLP on SEC filings, knowledge graph construction, risk modelling,
-portfolio analytics, and an LLM-powered analyst copilot.
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-009688.svg)](https://fastapi.tiangolo.com/)
+[![React 18](https://img.shields.io/badge/React-18.3-61DAFB.svg)](https://react.dev/)
+[![Neo4j 5](https://img.shields.io/badge/Neo4j-5.18+-008CC1.svg)](https://neo4j.com/)
+[![Qdrant / ChromaDB](https://img.shields.io/badge/Vector_DB-Qdrant_%7C_Chroma-red.svg)](https://qdrant.tech/)
+[![Docker](https://img.shields.io/badge/Docker-Compose_Ready-2496ED.svg)](https://www.docker.com/)
+
+An institutional-grade financial intelligence platform designed for banking, asset management, and equity research environments. 
+
+Unlike naive RAG systems that merely perform keyword or similarity lookups over raw text, **FIntel** builds an end-to-end intelligence pipeline: parsing complex SEC filings (10-K, 8-K), extracting ontological supply-chain and dependency relationships into a **Neo4j Knowledge Graph**, indexing semantic representations in a **Hybrid Vector Store (Dense + BM25 Sparse RRF)**, streaming live macroeconomic and market signals, and driving an **autonomous multi-hop reflective agent loop** with contradiction detection, gap discovery, and empirical risk propagation backtesting.
+
 ---
 
-## Quick start
+## Table of Contents
 
-```bash
-cp .env.example .env                        # fill in your FRED API key
-docker compose up -d postgres               # start database
-docker compose run pipeline python run_phase1.py --step ingest --tickers AAPL JPM XOM
-docker compose run pipeline python run_phase1.py --step clean  --tickers AAPL JPM XOM
-docker compose run pipeline python run_phase1.py --step label  --tickers AAPL JPM XOM
-docker compose run pipeline python run_phase1.py --step eda    --tickers AAPL JPM XOM
-docker compose run pipeline python run_phase1.py --step check  # gate before Phase 2
+- [Platform Architecture](#platform-architecture)
+- [Core Features & Innovations](#core-features--innovations)
+  - [1. Section-Aware SEC Filing Ingestion](#1-section-aware-sec-filing-ingestion)
+  - [2. Semantic Chunking & HDBSCAN Clustering](#2-semantic-chunking--hdbscan-clustering)
+  - [3. High-Throughput Multi-Key LLM Extraction](#3-high-throughput-multi-key-llm-extraction)
+  - [4. Neo4j Knowledge Graph & Entity Ontology](#4-neo4j-knowledge-graph--entity-ontology)
+  - [5. Hybrid Retrieval Engine (RRF Fusion)](#5-hybrid-retrieval-engine-rrf-fusion)
+  - [6. Multi-Hop Risk Propagation & Historical Backtesting](#6-multi-hop-risk-propagation--historical-backtesting)
+  - [7. Autonomous Multi-Agent Reasoning Stack](#7-autonomous-multi-agent-reasoning-stack)
+  - [8. Production FastAPI Backend & PostgreSQL Store](#8-production-fastapi-backend--postgresql-store)
+  - [9. Institutional React Frontend](#9-institutional-react-frontend)
+- [Repository Structure](#repository-structure)
+- [Quick Start Guide](#quick-start-guide)
+  - [Prerequisites](#prerequisites)
+  - [Environment Configuration](#environment-configuration)
+  - [Option A: Full Stack with Docker Compose](#option-a-full-stack-with-docker-compose)
+  - [Option B: Local Development Setup](#option-b-local-development-setup)
+- [Data Pipeline Execution Guide](#data-pipeline-execution-guide)
+- [Live Connectors (Macro, Market & News)](#live-connectors-macro-market--news)
+- [Querying the Agent](#querying-the-agent)
+  - [Interactive Web UI](#interactive-web-ui)
+  - [Command-Line Query Runner](#command-line-query-runner)
+  - [REST API Endpoints](#rest-api-endpoints)
+- [Evaluation & Benchmarking](#evaluation--benchmarking)
+  - [Retrieval Benchmark (Recall@K, MRR, NDCG)](#retrieval-benchmark-recallk-mrr-ndcg)
+  - [Empirical Propagation Backtesting](#empirical-propagation-backtesting)
+  - [Database Persistence Integration Tests](#database-persistence-integration-tests)
+- [Data Contracts & Database Schemas](#data-contracts--database-schemas)
+- [Design Philosophy & Rigor](#design-philosophy--rigor)
+
+---
+
+## Platform Architecture
+
+```
+                                      ┌─────────────────────────────────────────────────────────┐
+                                      │                   DATA SOURCES                          │
+                                      │  SEC EDGAR (10-K, 8-K)  •  FRED Macro  •  yfinance Market  │
+                                      │              NewsAPI & Financial RSS Feeds              │
+                                      └────────────────────────────┬────────────────────────────┘
+                                                                   │
+                                                                   ▼
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                 INGESTION & EXTRACTION PIPELINE                                        │
+│                                                                                                                        │
+│  [Section Splitter] ─────────► [Semantic Chunker] ────────► [Topic Clusterer] ────────► [Resilient LLM Extractor]      │
+│  Item 1, 1A, 7, 7A             Sentence boundary +          UMAP (50D) + HDBSCAN         Round-robin Gemini + Groq     │
+│  8-K items (2.02, 5.02...)     Cosine topic shift           Centroid Cluster Heads       Entities, Risks, Supply Chain │
+└─────────────┬──────────────────────────────┬──────────────────────────────────────────────────────────┬────────────────┘
+              │                              │                                                          │
+              ▼                              ▼                                                          ▼
+┌──────────────────────────┐   ┌──────────────────────────┐                               ┌──────────────────────────────┐
+│       POSTGRESQL         │   │   VECTOR STORE (HYBRID)  │                               │        KNOWLEDGE GRAPH       │
+│  • raw_filings           │   │  Qdrant / ChromaDB       │                               │  Neo4j (Local / AuraDB)      │
+│  • cleaned sentences     │   │  • Dense (bge-base/Mini) │                               │  • Company, Input, Risk      │
+│  • auto_labels (FinBERT) │   │  • BM25 Sparse Lexical   │                               │  • Geography, Event, Product │
+│  • forward_returns (5-day│   │  • Two-level Search      │                               │  • Macro & Market Signals    │
+│  • agent_queries (6 tbls)│   │  • Reciprocal Rank (RRF) │                               │  • Multi-hop cascades        │
+└─────────────┬────────────┘   └─────────────┬────────────┘                               └──────────────┬───────────────┘
+              │                              │                                                           │
+              └──────────────────────────────┼───────────────────────────────────────────────────────────┘
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                            MULTI-AGENT REASONING STACK                                                 │
+│                                                                                                                        │
+│       User Query ──────► [Decompose] ──► Sub-Questions (focus: macro, filing, news, market)                            │
+│                                │                                                                                       │
+│                                ▼                                                                                       │
+│       ┌─────────────────► [Gather Evidence] (Graph traversal + Hybrid Vector + Connectors)                             │
+│       │                        │                                                                                       │
+│       │                        ▼                                                                                       │
+│       │                   [Detect Gaps] ──► Uncovered sub-questions                                                    │
+│       │                        │                                                                                       │
+│  Reflect & Loop                ▼                                                                                       │
+│  (Max N hops)       [Detect Contradictions] ──► LLM cross-source dispute reconciliation                                │
+│       │                        │                                                                                       │
+│       │                        ▼                                                                                       │
+│       │                 [Form Hypothesis] ──► Synthesized thesis + Confidence + Limits                                 │
+│       │                        │                                                                                       │
+│       └────────────────── [Reflect] ──► Sufficient? ──► YES                                                            │
+│                                                           │                                                            │
+│                                                           ▼                                                            │
+│                                                    [Synthesize]                                                        │
+│                                            Verbatim citations, reasoning                                               │
+│                                            chain, answer & follow-up questions                                         │
+└───────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────┘
+                                                            │
+                                                            ▼
+                                   ┌─────────────────────────────────────────────────┐
+                                   │                 INTERFACE LAYER                 │
+                                   │  • FastAPI REST API (:8080 / :8090)             │
+                                   │    Background job workers, rate limit, auth     │
+                                   │  • Interactive React Frontend (:5173)           │
+                                   │    Risk propagation flows, evidence cards,      │
+                                   │    confidence rings, contradiction inspector    │
+                                   └─────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Project phases
+## Core Features & Innovations
 
-| Phase | Status | What it builds |
-|-------|--------|----------------|
-| 1 | ✅ Active | Data foundation — ingestion, cleaning, labelling, EDA |
-| 2 | 🔜 Next | Baseline + advanced models, metrics, evaluation |
-| 3 | 🔜 Planned | Ensemble, error analysis, drift monitoring |
-| 4 | 🔜 Planned | Analyst copilot (RAG + LLM interface) |
+### 1. Section-Aware SEC Filing Ingestion
+- **Parses 10-K & 8-K inline XBRL HTML** without losing structure or crashing on non-standard formatting.
+- **TOC-Suspicion & Hyperlink Filtering**: Avoids table-of-contents false positives by analyzing nested text nodes (`NavigableStrings`), table containment, trailing numeric digits, and DOM positioning.
+- **Section Extraction Coverage**:
+  - **10-K**: Item 1 (Business), Item 1A (Risk Factors), Item 1B (Unresolved Comments), Item 2 (Properties), Item 3 (Legal), Item 5 (Market), Item 7 (MD&A), Item 7A (Quantitative Disclosures), Item 8 (Financial Statements), Item 9A (Controls).
+  - **8-K**: 20 distinct item disclosures including Item 1.01 (Material Agreements), Item 2.02 (Earnings & Operations), Item 5.02 (Executive Departures/Appointments), and Item 8.01 (Other Events).
+- **Incorporated-by-Reference (IbR) Detection**: Explicitly identifies when management discussions point to separate annual report exhibits rather than filing inline text.
+
+### 2. Semantic Chunking & HDBSCAN Clustering
+- **Topic-Shift Boundary Splitting**: Replaces naive fixed-size cuts (which split causal explanations across chunks) with embedding-based semantic boundary detection. Consecutive pseudo-paragraphs are embedded (`all-MiniLM-L6-v2`), and topic shifts are detected when cosine similarity drops below 0.5.
+- **Deterministic Chunk IDs**: Unique metadata signatures formatted as `{TICKER}_{FORM}_{DATE}_{SECTION}_{INDEX}` (e.g., `AAPL_10K_2022-10-28_1A_003`) provide permanent citations traceable to raw SEC filings.
+- **UMAP + HDBSCAN Topic Clustering**: Compresses 384-dimensional embeddings into 50 dimensions preserving local manifold structure, followed by HDBSCAN density clustering. Automatically discovers natural thematic clusters across 15,000+ chunks without guessing *k*.
+- **Hierarchical Two-Level Retrieval**: Identifies the mathematical centroid chunk ("Cluster Head") per theme. Queries match cluster heads first, then drill into constituent member chunks—reducing search latency by orders of magnitude while boosting topical precision.
+
+### 3. High-Throughput Multi-Key LLM Extraction
+- **Dual-Provider Key Rotation**: Integrated `google-genai` (Gemini 3.6 Flash) and Groq (`openai/gpt-oss-120b` / Llama 3.1 70B) across up to 6 keys interleaved in an atomic thread-safe round-robin cycle.
+- **Structured Knowledge Output**: Zero-shot prompt templates enforcing strict JSON output for:
+  - Entities: Companies, key executives, product lines, geographic facilities, commodity inputs.
+  - Relationships: `SUPPLIES_TO`, `DEPENDS_ON`, `EXPOSED_TO`, `CAUSED`, `COMPETES_WITH`, `SOURCED_FROM`.
+  - Financial Signals: Cost inflation, supply chain bottlenecks, margin compression, executive turnover.
+- **Crash-Safe Chunk Checkpointing**: Chunk-level resume logic (`--resume`) ensures long-running extractions over 50 tickers never lose progress on rate limits or network hiccups.
+
+### 4. Neo4j Knowledge Graph & Entity Ontology
+- **Strict Ontological Graph Schema**:
+  - **Node Labels**: `Company`, `Person`, `Risk`, `Input`, `Geography`, `Market`, `Product`, `FilingChunk`, `Event`, `NewsArticle`, `MacroSignal`, `MarketSignal`, `InsiderTrade`.
+  - **Relational Constraints**: Enforced uniqueness constraints across tickers, person IDs, risk IDs, and chunk IDs with dedicated indexing for real-time traversal.
+- **AuraDB & Self-Hosted Support**: Seamless compatibility with Neo4j Aura (`neo4j+s://`) and local Docker (`bolt://`).
+- **13 Domain Cypher Queries**: Pre-compiled graph query methods for company risks, shared competitor exposures, supply chain trees, geographic concentration, causal chains, and executive changes.
+
+### 5. Hybrid Retrieval Engine (RRF Fusion)
+- **Dense + Sparse Hybrid Search**: Combines semantic dense retrieval (via Qdrant Cloud or local ChromaDB) with tokenized BM25 sparse scoring to capture both conceptual similarity and exact ticker/numeric terms.
+- **Reciprocal Rank Fusion (RRF)**: Merges dense and sparse ranks with constant $k = 60$:
+  $$RRF\_Score(d) = \sum_{m \in M} \frac{1}{k + rank_m(d)}$$
+- **Cross-Source Graph & Vector Fusion**: Fuses graph traversal paths and filing chunks with configurable weights (`graph_weight=0.4`, `vector_weight=0.6`), enforcing entity diversity so top results are not monopolized by a single filing.
+
+### 6. Multi-Hop Risk Propagation & Historical Backtesting
+- **Quantitative Cascade Traversal**: Answers multi-order risk questions (e.g., *"How does a disruption in Chinese graphite or lithium affect EV automakers?"*) by traversing paths from `Input` or `Geography` through tier-1/tier-2 suppliers to dependent companies.
+- **Deterministic Edge Scoring**: Evaluates path attenuation through explicit numeric shares (e.g., percentage cost share), categorical criticality mappings (`high: 0.85`, `medium: 0.5`, `low: 0.2`), or relation-type fallbacks.
+- **Empirical Disruption Backtesting**: Validates graph risk propagation against real-world shocks (2021 Suez Canal blockage, 2022 Shanghai COVID lockdown, 2018 Section 232 Steel tariffs, 2021 global semiconductor shortage, 2022 McDonald's Russia exit). Measures the Spearman rank correlation between model propagation confidence and post-event abnormal market returns (excess returns over SPY).
+
+### 7. Autonomous Multi-Agent Reasoning Stack
+Built on typed Pydantic contracts without opaque framework wrappers:
+1. **Query Decomposition (`decompose.py`)**: Deconstructs high-level queries into targeted sub-questions tagged with retrieval biases (`macro`, `filing`, `news`, `market`).
+2. **Parallel Evidence Gathering (`gather_evidence.py`)**: Dispatches sub-queries across Neo4j graph methods and hybrid vector search; annotates each piece of evidence with source trust weights (`config.SOURCE_TRUST`), recency, and relevance.
+3. **Contradiction Detection (`detect_contradictions.py`)**: Uses an LLM to cross-examine evidence pairs across sources (e.g., SEC 10-K disclosures stating high sole-source reliance vs. recent press releases announcing supplier diversification). Formulates explicit reconciliation statements.
+4. **Gap Analysis (`gather_all_evidence.py`)**: Detects sub-questions where evidence was insufficient or missing, flagging them clearly rather than hallucinating answers.
+5. **Hypothesis Formation (`form_hypothesis.py`)**: Generates an evidence-backed hypothesis with a numerical confidence score and explicit **limiting factors** (e.g., disclosures are dated, lack of spot commodity figures).
+6. **Reflective Loop (`reflect.py`)**: Evaluates whether the hypothesis adequately resolves the query. If significant gaps or contradictions remain, it spawns a newly focused sub-question and executes an additional reasoning hop (up to `max_reflection_loops`).
+7. **Synthesis (`synthesize.py`)**: Produces the final institutional response, an arrow-delimited reasoning chain (`Event -> Propagation -> Financial Impact`), exact source citations, and prospective follow-up questions.
+
+### 8. Production FastAPI Backend & PostgreSQL Store
+- **Asynchronous Background Worker**: Queries execute in managed FastAPI background tasks, preventing long-running LLM and graph reasoning loops from blocking HTTP threads.
+- **Transactional Persistence (`agent_store.py`)**: Orchestrator results write atomically across 6 normalized PostgreSQL tables (`agent_queries`, `agent_sub_questions`, `agent_evidence`, `agent_contradictions`, `agent_gaps`, `agent_hypotheses`).
+- **Resilience**: Startup hooks detect and transition any stale/interrupted queries (`fail_stale_queries`) to error states rather than leaving them hung indefinitely.
+- **Enterprise Controls**: Sliding-window IP rate limiting (`RATE_LIMIT_PER_HOUR`), concurrency throttle (`MAX_CONCURRENT_JOBS`), constant-time API key verification (`X-API-Key`), and strict CORS headers.
+
+### 9. Institutional React Frontend
+- **Built with Vite + React 18**: Fast, modern SPA interface tailored for financial analysts.
+- **Visual Risk Propagation Flow**: Dynamic step visualization displaying how risk travels from macro shocks to corporate margins (`Flow.jsx`).
+- **Calibrated Confidence Ring**: Visual radial gauge indicating aggregate hypothesis certainty (`ConfidenceRing.jsx`).
+- **Verbatim Evidence Drilldown**: Full text chunks, filing accession dates, source tags, reliability ratings, and supporting indicators (`EvidenceCard.jsx`).
+- **Contradiction & Gap Inspector**: Dedicated sections displaying conflicting sources and what the available data couldn't answer.
+- **Theme Support**: Three custom themes designed for prolonged analyst usage: Mono, Dark, and Sage.
 
 ---
 
-## Project structure
+## Repository Structure
 
 ```
-fintel/
-├── Dockerfile                        multi-stage Python image
-├── docker-compose.yml                single compose file for all phases
-├── requirements.txt                  pinned dependencies
-├── .env.example                      environment variable template
-├── .gitignore                        excludes secrets, data, cache
-├── config.py                         all constants — never hard-coded elsewhere
-├── run_phase1.py                     master pipeline runner
+FIntel/
+├── config.py                     # Central configuration & source trust hierarchy
+├── docker-compose.yml            # Multi-service container orchestration
+├── Dockerfile                    # Multi-stage Python runtime for pipeline & workers
+├── Dockerfile.api                # Lean container runtime for FastAPI service
+├── requirements.txt              # Pipeline, ML & graph dependencies
+├── requirements-api.txt          # API server dependencies
+├── requirements-base.txt         # Core base dependencies
+├── run_agent_query.py            # CLI entry point for full agent reasoning
+├── neo4j.dump                    # Database snapshot with pre-loaded graph
 │
 ├── src/
-│   ├── ingestion/
-│   │   ├── edgar_ingestion.py        SEC EDGAR filing pull
-│   │   └── market_ingestion.py       yfinance prices + FRED macro
-│   ├── cleaning/
-│   │   └── cleaning.py               text cleaning + price gap handling
-│   ├── labelling/
-│   │   └── labelling.py              FinBERT labels + Cohen's κ + forward returns
-│   ├── eda/
-│   │   └── eda.py                    splits + look-ahead proof + 5 EDA experiments
+│   ├── api/                      # FastAPI Backend
+│   │   └── main.py               # REST API, rate limiter, background workers
+│   │
+│   ├── agents/                   # Multi-Agent Reasoning Stack
+│   │   ├── orchestrator.py       # Master entry point (run)
+│   │   ├── decompose.py          # Query decomposition into sub-questions
+│   │   ├── gather_evidence.py    # Sub-question evidence gathering & scoring
+│   │   ├── gather_all_evidence.py# Multi-evidence gathering & gap detection
+│   │   ├── detect_contradictions.py # Cross-source contradiction analysis
+│   │   ├── form_hypothesis.py    # Hypothesis generation with honest bounds
+│   │   ├── reflect.py            # Multi-hop reflective evaluation loop
+│   │   ├── run_reasoning_loop.py # Multi-hop execution loop with caching
+│   │   ├── synthesize.py         # Final prose, reasoning chain & citations
+│   │   ├── analytics/            # Quantitative Graph Analytics
+│   │   │   ├── graph_propagation.py    # Risk traversal & path scoring
+│   │   │   ├── backtest_propagation.py # Backtesting against historical shocks
+│   │   │   └── discover_connections.py # Graph connection discovery
+│   │   └── models/
+│   │       └── contract.py       # Pydantic data contracts for agent stack
+│   │
+│   ├── retrieval/                # Hybrid Retrieval Layer
+│   │   ├── query_parser.py       # Intent extraction & ticker aliasing
+│   │   ├── vector_retriever.py   # Qdrant/Chroma hybrid dense + BM25 search
+│   │   ├── graph_retriever.py    # 13 typed Cypher graph query methods
+│   │   ├── retrieval_merger.py   # Cross-source RRF fusion & deduplication
+│   │   └── test_retrieval.py     # Retrieval benchmark suite (Recall, NDCG)
+│   │
+│   ├── pipeline/                 # Data Engineering & Knowledge Pipeline
+│   │   ├── process_filings.py    # SEC HTML parsing orchestrator
+│   │   ├── chunker.py            # Semantic paragraph chunking
+│   │   ├── embedder.py           # Vector embedding generator
+│   │   ├── clusterer.py          # UMAP + HDBSCAN clustering & cluster heads
+│   │   ├── extractor.py          # Gemini + Groq multi-key entity extractor
+│   │   ├── graph_loader.py       # Loads SEC entities & edges to Neo4j
+│   │   └── connector_graph_loader.py # Loads live macro/market/news to Neo4j
+│   │
+│   ├── connectors/               # Real-Time Data Connectors
+│   │   ├── macro_connector.py    # FRED economic series + commodity ETFs
+│   │   ├── market_connector.py   # yfinance prices, volume & Form 4 trades
+│   │   └── news_connector.py     # NewsAPI & RSS feeds with LLM extraction
+│   │
+│   ├── extraction/               # SEC HTML Splitters
+│   │   ├── section_splitter.py   # 10-K section parser
+│   │   └── section_splitter_8k.py# 8-K item parser
+│   │
+│   ├── ingestion/                # Raw SEC Ingestion
+│   │   ├── edgar_ingestion.py    # SEC EDGAR API pull
+│   │   └── market_ingestion.py   # Market & macro baseline pull
+│   │
 │   └── db/
-│       └── database.py               all Postgres read/write in one place
+│       └── database.py           # PostgreSQL engine & connection pool
 │
 ├── db/
-│   ├── init/01_phase1_schema.sql     all Phase 1 tables, runs on first docker start
-│   └── pgadmin_servers.json          optional pgAdmin config
+│   ├── agent_store.py            # Transactional persistence for agent queries
+│   └── init/
+│       ├── schema.sql            # Schema for filings, sentences, FinBERT labels
+│       └── 02_agent_schema.sql   # Relational schema for agent query store
 │
-├── data/                             gitignored — managed via Docker volumes
-│   ├── raw/                          never modified after download
-│   ├── processed/                    output of cleaning step
-│   └── labels/                       FinBERT labels, annotation CSV, kappa result
+├── frontend/                     # Interactive React 18 Application
+│   ├── index.html                # Entry HTML shell
+│   ├── package.json              # Frontend dependencies
+│   ├── vite.config.js            # Vite build configuration
+│   └── src/
+│       ├── App.jsx               # Application root & query manager
+│       ├── api.js                # API client with error handling
+│       ├── hooks.js              # Polling, route, elapsed time hooks
+│       ├── parse.js              # Evidence & sub-question grouping utilities
+│       ├── styles.css            # Custom CSS design system
+│       └── components/           # UI Components
+│           ├── AnswerView.jsx    # Complete response view
+│           ├── ConfidenceRing.jsx# SVG radial confidence indicator
+│           ├── EvidenceCard.jsx  # Source chunk card with provenance
+│           ├── EvidenceOverview.jsx # Grouped evidence summary
+│           ├── Flow.jsx          # Propagation reasoning chain flow
+│           └── History.jsx       # Historical queries sidebar
 │
-├── outputs/                          EDA plots + JSON reports
-└── logs/                             per-step log files + run manifests
+├── scripts/
+│   ├── create_qdrant_indexes.py  # Sets up payload indices on Qdrant
+│   ├── migrate_chroma_to_qdrant.py # Chroma to Qdrant migration utility
+│   ├── sample_response.json      # Gold reference response contract
+│   └── test_agent_store.py       # Persistence integration tests
+│
+└── data/                         # Local data volume (gitignored)
+    ├── raw/                      # Immutable raw SEC HTML & CSVs
+    ├── processed/                # Parsed filing sections
+    ├── chunks/                   # Semantic chunks per filing
+    ├── clusters/                 # Topic clusters & cluster head index
+    ├── extracted/                # Structured entities & relations (JSON)
+    ├── macro/                    # Daily FRED macroeconomic snapshots
+    ├── market/                   # Daily yfinance market metrics
+    └── news/                     # Daily raw & enriched news articles
 ```
 
 ---
 
-## All commands
+## Quick Start Guide
 
-### Setup
-```bash
-# Copy and fill environment file
-cp .env.example .env
+### Prerequisites
+- **Python**: 3.11+
+- **Node.js**: 18+ (for frontend)
+- **Docker & Docker Compose**: (v2.20+)
+- **API Keys**:
+  - [Groq API Key](https://console.groq.com/) and/or [Google Gemini API Key](https://aistudio.google.com/)
+  - [FRED API Key](https://fred.stlouisfed.org/docs/api/api_key.html) (free)
+  - [NewsAPI Key](https://newsapi.org/) (optional for live news)
 
-# Get a free FRED API key at:
-# https://fred.stlouisfed.org/docs/api/api_key.html
-# Paste it into .env as FRED_API_KEY=your_key_here
+---
+
+### Environment Configuration
+
+Create a `.env` file in the project root:
+
+```ini
+# ── Database (PostgreSQL) ──────────────────────────────────────────────────────
+POSTGRES_USER=fintel
+POSTGRES_PASSWORD=fintel_dev_password
+POSTGRES_DB=fintel
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_SSLMODE=prefer
+
+# ── Neo4j Knowledge Graph ──────────────────────────────────────────────────────
+# For local Docker:
+NEO4J_HOST=localhost
+NEO4J_PORT=7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=fintel_graph_password
+# For Neo4j AuraDB (cloud), uncomment and provide URI:
+# NEO4J_URI=neo4j+s://xxxxxxxx.databases.neo4j.io
+
+# ── Vector Database (Qdrant / ChromaDB) ────────────────────────────────────────
+# For ChromaDB (local Docker):
+CHROMA_HOST=localhost
+CHROMA_PORT=8000
+CHROMA_COLLECTION=fintel_filings
+# For Qdrant Cloud (optional):
+# QDRANT_URL=https://xxxxxxxx.europe-west3-0.gcp.cloud.qdrant.io:6333
+# QDRANT_API_KEY=your_qdrant_api_key
+
+# ── LLM Extraction & Reasoning Keys ───────────────────────────────────────────
+# Multi-key rotation (supports up to 5 keys per provider for high throughput)
+GEMINI_API_KEY_1=AIzaSy...
+GROQ_API_KEY_1=gsk_...
+GROQ_MODEL=openai/gpt-oss-120b
+
+# ── Real-Time Connectors ──────────────────────────────────────────────────────
+FRED_API_KEY=your_fred_api_key
+NEWS_API_KEY=your_news_api_key
+EDGAR_USER_AGENT=FintelResearch admin@fintel-research.com
+
+# ── API Service Settings ──────────────────────────────────────────────────────
+FINTEL_API_KEY=your_optional_api_secret_key
+ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000
+RATE_LIMIT_PER_HOUR=30
+MAX_CONCURRENT_JOBS=2
 ```
 
-### Docker
+---
+
+### Option A: Full Stack with Docker Compose
+
+Start the infrastructure and services:
+
 ```bash
-# Start database only
-docker compose up -d postgres
+# 1. Start database, knowledge graph, and vector store
+docker compose up -d postgres neo4j chromadb
 
-# Start Jupyter notebook server (http://localhost:8888)
-docker compose up -d notebook
+# 2. Start the FastAPI backend API
+docker compose up -d api
 
-# Run a specific pipeline step
-docker compose run pipeline python run_phase1.py --step ingest
-docker compose run pipeline python run_phase1.py --step clean
-docker compose run pipeline python run_phase1.py --step label
-docker compose run pipeline python run_phase1.py --step eda
-docker compose run pipeline python run_phase1.py --step check
-
-# Run on specific tickers (recommended for first test)
-docker compose run pipeline python run_phase1.py --step all --tickers AAPL JPM XOM
-
-# Run full 50-ticker universe
-docker compose run pipeline python run_phase1.py --step all
-
-# Tail logs live
-docker compose logs -f pipeline
-
-# Stop everything
-docker compose down
-
-# Full reset — wipes database volumes (clean slate)
-docker compose down -v
+# 3. View container health and logs
+docker compose ps
+docker compose logs -f api
 ```
 
-### Manual annotation (Cohen's κ step)
-```bash
-# After running --step label, open this file and fill label_manual column:
-# data/labels/annotation_sample.csv
-# Values: positive / neutral / negative
+Now launch the frontend:
 
-# Then compute agreement:
-docker compose run pipeline python -c \
-  "from src.labelling.labelling import compute_label_agreement; compute_label_agreement()"
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
-### Run without Docker (local dev)
+Visit **http://localhost:5173** to access the web application. The backend API is accessible at **http://localhost:8090** (Swagger documentation at **http://localhost:8090/docs**).
+
+---
+
+### Option B: Local Development Setup
+
+If you prefer to run services natively without Docker containers:
+
+#### 1. Setup Python Environment
 ```bash
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# Linux/macOS:
+# source .venv/bin/activate
+
+pip install --upgrade pip
 pip install -r requirements.txt
-python run_phase1.py --step all --tickers AAPL JPM XOM
+pip install -r requirements-api.txt
+```
+
+#### 2. Start Supporting Databases
+Ensure PostgreSQL (port 5432) and Neo4j (port 7687) are running. Initialize PostgreSQL schemas:
+```bash
+# Apply schemas
+psql -U fintel -d fintel -f db/init/schema.sql
+psql -U fintel -d fintel -f db/init/02_agent_schema.sql
+```
+
+#### 3. Run FastAPI Backend
+```bash
+uvicorn src.api.main:app --host 0.0.0.0 --port 8080 --reload
+```
+
+#### 4. Run React Frontend
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
 ---
 
-## Phase 1 — Data Foundation
+## Data Pipeline Execution Guide
 
-### What Phase 1 does and why it exists
+To run the complete data engineering pipeline from raw SEC filings to a populated Knowledge Graph:
 
-Every modelling decision made in Phase 2 onwards depends on the quality of
-data built here. If labels are unreliable, metrics are fictional. If train/test
-splits leak future data, every accuracy number is inflated. Phase 1 exists to
-build a foundation rigorous enough that every subsequent result is trustworthy.
+```bash
+# ── STEP 0: Section Extraction ────────────────────────────────────────────────
+# Reads raw HTML in data/raw/filings/ and outputs structured Item sections
+python src/pipeline/process_filings.py
 
-This is the most skipped phase in student projects and the first thing a
-senior engineer checks in a code review.
+# ── STEP 1: Semantic Chunking ─────────────────────────────────────────────────
+# Splits sections into topic-coherent chunks with 2-sentence overlap
+python src/pipeline/chunker.py
 
----
+# ── STEP 2: Vector Embedding ──────────────────────────────────────────────────
+# Computes embeddings and indexes into ChromaDB / Qdrant
+python src/pipeline/embedder.py
 
-### Step 1 — Data ingestion
+# ── STEP 3: Topic Clustering ──────────────────────────────────────────────────
+# Runs UMAP dimensionality reduction + HDBSCAN clustering; extracts Cluster Heads
+python src/pipeline/clusterer.py
 
-**What it does**
+# ── STEP 4: Entity & Relationship Extraction ──────────────────────────────────
+# Sends high-value chunks to LLM rotation (Gemini + Groq) with checkpointing
+python src/pipeline/extractor.py --resume
 
-Pulls three data types in parallel:
-- SEC EDGAR API → 10-K and 8-K filings for 50 S&P 500 companies
-- yfinance → daily OHLCV price data, adjusted for splits and dividends
-- FRED API → 7 macroeconomic series (CPI, GDP, VIX, yield curve, unemployment)
+# ── STEP 5: Knowledge Graph Construction ──────────────────────────────────────
+# Loads extracted entities, relationships, risks, and inputs into Neo4j
+python src/pipeline/graph_loader.py
 
-**Why these sources**
-
-All three are free. SEC EDGAR is the official regulatory source — the same
-data investment banks use. yfinance wraps Yahoo Finance and handles corporate
-action adjustments automatically. FRED is the St. Louis Federal Reserve's
-public data API, the standard source for academic and institutional macro data.
-
-**Why adjusted prices specifically**
-
-If you use unadjusted prices, a 2-for-1 stock split looks like a 50% price
-drop. Your model learns a ghost signal that doesn't exist. Auto-adjusted prices
-from yfinance account for splits and dividends so that all returns are
-economically meaningful.
-
-**Why not use a paid data vendor**
-
-Bloomberg Terminal costs ~$25,000/year. Refinitiv is similar. For a Phase 1
-build the free sources are sufficient. The architecture is vendor-agnostic —
-swapping in a paid feed later means changing the ingestion module only.
-
-**Why 50 tickers across 5 sectors**
-
-Large enough to show cross-sector generalization. Small enough to inspect
-manually, catch anomalies, and finish ingestion in a reasonable time.
-Going straight to 500 tickers in Phase 1 is a common mistake — you spend
-weeks debugging data issues you never noticed because you never looked.
-
-**Why 3 years of history (2021–2024)**
-
-Covers a full market cycle: post-COVID recovery, 2022 rate hike regime,
-2023 recovery. Any shorter and you risk training only on one market regime.
-Any longer and the oldest filings reflect a structurally different business
-environment.
-
-**Why raw files are never modified**
-
-Raw data is saved to `data/raw/` and never touched again. Cleaned data goes
-to `data/processed/`. This separation means you can re-run cleaning with
-different parameters without re-downloading 50 companies worth of filings.
-Reproducibility is not optional in an institutional setting.
-
-**What you get out**
-
-- `data/raw/filings/<TICKER>/<FORM>_<DATE>.json` — one file per filing
-- `data/raw/prices/<TICKER>.csv` — full price history
-- `data/raw/macro/<SERIES>.csv` — one file per macro series
-- `logs/edgar_manifest_<timestamp>.json` — records exactly what was pulled, when
+# ── STEP 6: Connector Signals Ingestion ────────────────────────────────────────
+# Ingests live macro indicators, market price moves, and news into Neo4j
+python src/connectors/macro_connector.py
+python src/connectors/market_connector.py
+python src/connectors/news_connector.py
+python src/pipeline/connector_graph_loader.py
+```
 
 ---
 
-### Step 2 — Data cleaning
+## Live Connectors (Macro, Market & News)
 
-**What it does**
+FIntel continuously connects real-world financial signals with fundamental filings:
 
-Two cleaning pipelines run in parallel:
+| Connector | Source | Extracted Signals | Graph Node / Edges |
+|-----------|--------|-------------------|-------------------|
+| **Macro Connector** | FRED API & yfinance | Fed Funds, 10Y/2Y Yield Curves, CPI, PCE, PPI, GDP, WTI/Brent, Natural Gas, Industrial Metals | `(:MacroSignal)`, `(:Input)` |
+| **Market Connector** | yfinance | 52-week High/Low context, Volume Surges, Sector-Relative Strength, Form 4 Insider Trades | `(:MarketSignal)`, `(:InsiderTrade)` |
+| **News Connector** | NewsAPI & RSS | Entity-linked breaking articles, severity scoring, urgency flags | `(:NewsArticle)-[:MENTIONS]->(:Company)` |
 
-Filing text cleaning: strips HTML tags, removes SEC boilerplate (table of
-contents, "incorporated by reference", page numbers, item headers), tokenises
-into sentences, filters sentences shorter than 8 words.
+Run connectors anytime to pull current data:
+```bash
+# Pull today's macro indicators
+python src/connectors/macro_connector.py
 
-Price cleaning: detects missing trading days, forward-fills gaps up to 3
-consecutive days, flags price moves greater than 5 standard deviations as
-potential outliers.
+# Pull daily market prices, volume metrics, and insider filings
+python src/connectors/market_connector.py
 
-**Why clean filings at all**
-
-Raw SEC filings are HTML documents. Without cleaning, your NLP model sees
-"&nbsp;&nbsp;ITEM 1A. RISK FACTORS&nbsp;" and "See Note 14 to the consolidated
-financial statements" — legal boilerplate that appears identically across
-every company and every year. It adds noise without signal. Removing it
-reduces average token count from ~85k to ~40k per filing without losing
-any analytically meaningful content.
-
-**Why forward-fill price gaps instead of dropping them**
-
-Dropping rows breaks the time series continuity that models depend on.
-Forward-filling with a limit of 3 days handles public holidays and occasional
-data feed outages — the standard approach in quantitative finance.
-
-**Why flag outliers but not drop them**
-
-A 5-sigma price move might be a data error or a real event (a takeover bid,
-an earnings surprise, a regulatory announcement). Dropping it silently could
-remove the most informative observations in the dataset. We flag and let the
-modeller decide.
-
-**What you get out**
-
-- `data/processed/filings/<TICKER>/` — cleaned sentence lists per filing
-- `data/processed/prices/<TICKER>.csv` — cleaned price series with return_1d
-- `data/processed/filing_cleaning_stats.csv` — Experiment A data quality table
-- `data/processed/price_cleaning_stats.csv` — Experiment B data quality table
-
-**The data quality report**
-
-These two CSVs become your "data quality" section in an interview.
-You can show: average boilerplate removed (typically ~50%), average missing
-price days per ticker (<1% is acceptable), number of outliers flagged.
-Most candidates have no answer when asked "how did you ensure data quality."
-This gives you a precise, quantified answer.
+# Pull and enrich financial news articles
+python src/connectors/news_connector.py
+```
 
 ---
 
-### Step 3 — Labelling
+## Querying the Agent
 
-**What it does**
+### Interactive Web UI
+Open **http://localhost:5173** and enter any natural-language institutional research question. Example questions:
+- *"How exposed is Amazon to rising fuel and logistics costs, and has it disclosed any mitigation strategy?"*
+- *"Which companies disclose significant supply-chain exposure to China?"*
+- *"How would a disruption in Chinese lithium supply chains cascade through battery suppliers to affect automakers?"*
+- *"What caused margin compression at ExxonMobil, and how do current oil prices affect forward outlook?"*
 
-Three things: auto-labels every sentence using FinBERT, creates a random
-stratified sample for manual annotation, and builds forward return labels
-aligned to filing dates.
-
-**Why FinBERT and not GPT-4**
-
-FinBERT (ProsusAI/finbert) is a BERT model fine-tuned specifically on
-financial news and analyst reports. It achieves ~87% accuracy on the
-Financial PhraseBank benchmark vs ~72% for generic BERT and ~65% for VADER.
-GPT-4 would score similarly or higher but costs money per inference, runs
-slowly at scale, and introduces non-determinism that makes results harder
-to reproduce. For labelling 100,000 sentences, FinBERT running locally
-on CPU is the right tool.
-
-**Why not VADER**
-
-VADER is a rule-based lexicon built for social media sentiment. It scores
-"The company faces significant headwinds" as slightly positive because
-"significant" appears in positive contexts in its training data. FinBERT
-scores it correctly as negative because it was trained on financial text
-where "headwinds" is a consistently negative signal.
-
-**Why Cohen's κ and not raw agreement percentage**
-
-Raw agreement can be high even when annotators are just guessing the majority
-class. If 70% of sentences are neutral, two annotators randomly labelling
-everything neutral agree 70% of the time — which tells you nothing about
-label quality. Cohen's κ corrects for this chance agreement.
-
-κ > 0.70 is the threshold from Landis and Koch (1977), still the standard
-in NLP annotation literature. Below this, labels are too unreliable to
-train a model on without introducing significant noise.
-
-**Why forward returns as the prediction target**
-
-We predict how the market reacts to a filing, not what the filing says.
-The sentiment label tells us tone. The forward return label tells us
-whether the market agreed. The gap between the two is where alpha lives.
-A filing with negative tone but positive forward return is a potential
-contrarian signal.
-
-**Why a 5-day forward return window**
-
-One day is too noisy — market reaction to a complex 10-K filing takes time
-to be fully absorbed. One month is too slow — other events contaminate the
-signal. Five trading days (one week) is the standard window in academic
-event study literature for earnings and filing reactions.
-
-**What you get out**
-
-- `data/labels/auto_labels.csv` — per-sentence FinBERT labels + confidence scores
-- `data/labels/annotation_sample.csv` — fill this manually for κ computation
-- `data/labels/kappa_result.json` — κ score, gate pass/fail
-- `data/labels/forward_returns.csv` — filing-level return labels
-
-**Gate: κ must be ≥ 0.70 before proceeding to Phase 2**
+Analysts can inspect the **Propagation Chain Flow**, review **Contradictions** between sources, examine **Evidence Provenance**, and explore **Follow-Up Questions**.
 
 ---
 
-### Step 4 — Train / val / test split design
+### Command-Line Query Runner
 
-**What it does**
+Execute queries directly from the terminal with full live logging:
 
-Assigns every row a split label (train / val / test / embargo) based strictly
-on chronological order. Runs the look-ahead bias proof experiment.
-
-**Why chronological splits and not random**
-
-Financial data is a time series. If you randomly shuffle and split, your
-training set contains data from the future relative to your test set. The
-model implicitly learns patterns that would not have been available at
-prediction time. This is look-ahead bias — the most common mistake in
-financial ML projects, and the first thing a quant interviewer will check.
-
-**What the embargo period is**
-
-A 20-trading-day gap between train end and val start. Returns autocorrelate
-over short windows — today's news correlates with yesterday's price. Without
-the embargo, information from the training period bleeds into the test period
-through this autocorrelation, inflating metrics. 20 trading days (one calendar
-month) is the standard in academic financial ML literature.
-
-**The look-ahead bias proof experiment**
-
-We train the same trivial model twice: once with a random split, once with
-the time-ordered split. The random split gives inflated accuracy. The gap
-between the two numbers is the magnitude of the bias. This experiment is
-documented and saved to `outputs/look_ahead_proof.json`. In an interview
-you can say: "We quantified the look-ahead bias at X accuracy points and
-confirmed our pipeline eliminates it."
-
-**Split dates used**
-
-- Train: 2021-01-01 → 2022-12-31
-- Embargo: Jan 2023 (~20 trading days)
-- Val: 2023-02-01 → 2023-06-30
-- Embargo: Jul 2023
-- Test: 2023-08-01 → 2024-01-01
-
-The test set is never touched until final model evaluation in Phase 2.
+```bash
+python run_agent_query.py "How would a disruption in Chinese lithium supply chains cascade through battery suppliers to automakers?" 2 5
+```
+*Arguments: `query` (string), `max_reflection_loops` (default: 2), `k_per_hop` (default: 5).*
 
 ---
 
-### Step 5 — Exploratory data analysis
+### REST API Endpoints
 
-**What it does**
+The FastAPI server provides asynchronous query execution:
 
-Five experiments that describe your data before any model is trained.
+#### 1. Submit Query
+```http
+POST /query
+Content-Type: application/json
+X-API-Key: your_optional_api_key
 
-**EDA 1 — Sentiment vs. forward return (Spearman ρ)**
+{
+  "query": "How would a disruption in Chinese lithium supply chains cascade through battery suppliers to automakers?",
+  "max_reflection_loops": 2,
+  "k_per_hop": 5
+}
+```
+**Response (200 OK):**
+```json
+{
+  "query_id": "8488e146-5f36-4c4c-b5eb-59e557eeaa95",
+  "status": "pending"
+}
+```
 
-Plots mean FinBERT sentiment score per filing against 5-day forward return.
-Computes Spearman rank correlation.
+#### 2. Poll Query Status & Results
+```http
+GET /queries/8488e146-5f36-4c4c-b5eb-59e557eeaa95
+X-API-Key: your_optional_api_key
+```
+**Response (when complete):**
+```json
+{
+  "id": "8488e146-5f36-4c4c-b5eb-59e557eeaa95",
+  "query": "How would a disruption in Chinese lithium supply chains cascade...",
+  "status": "done",
+  "confidence": 0.82,
+  "stopped_reason": "synthesized",
+  "reflection_count": 0,
+  "answer": "A disruption in Chinese lithium supply chains would likely propagate through tier-1 battery cell manufacturers...",
+  "reasoning_chain": "lithium supply disruption -> constrained critical material inputs -> inflated battery cell assembly costs -> vehicle production curtailments",
+  "sub_questions": [...],
+  "evidence": [...],
+  "contradictions": [],
+  "gaps": [],
+  "limiting_factors": [
+    "Evidence is derived from corporate SEC filings (10-Ks) rather than real-time spot commodity feeds.",
+    "Filings do not provide quantitative transmission elasticities for exact disruption percentages."
+  ],
+  "citations": [
+    { "type": "vector", "chunk_id": "GM_10K_2022-02-02_1A_004" },
+    { "type": "graph", "result_type": "propagation" }
+  ],
+  "follow_up_questions": [
+    "What are the quantitative transmission elasticities for lithium disruptions on battery margins?",
+    "What domestic alternative sourcing options are automakers actively contracting?"
+  ]
+}
+```
 
-Why this matters: even ρ = 0.05 is a meaningful signal in finance when
-applied across a diversified portfolio. This single number justifies building
-the entire NLP pipeline. If ρ is near zero, your labels and returns may not
-be aligned correctly — catch this before training any model.
+#### 3. List Past Queries
+```http
+GET /queries?limit=20&offset=0
+```
 
-Why Spearman and not Pearson: financial returns have fat tails and outliers.
-Spearman is rank-based and robust to these. Pearson assumes normality.
-
-**EDA 2 — Filing length distribution**
-
-Histogram of token counts across all 10-K and 8-K filings.
-
-Why this matters: directly sets the chunk size for RAG in Phase 4. If median
-10-K length is 60,000 tokens and you chunk at 512 tokens with 128-token stride,
-you know you'll get roughly 450 chunks per filing. That determines your vector
-database size, retrieval latency, and context window budget.
-
-**EDA 3 — Sector sentiment heatmap**
-
-Mean sentiment per sector per quarter, shown as a colour heatmap.
-
-Why this matters: reveals whether your model is learning company-specific
-signal or just sector-wide trends. If Energy sentiment tracks oil prices
-and Technology sentiment tracks the NASDAQ, your model may be learning
-macro rather than fundamental signal. This is a known confound you need
-to control for in Phase 2.
-
-**EDA 4 — Return autocorrelation (ACF plot)**
-
-Autocorrelation function of daily returns up to lag 20.
-
-Why this matters: confirms the efficient market hypothesis baseline.
-Near-zero autocorrelation means price history alone is a weak predictor —
-which justifies using NLP signal as the edge. If significant autocorrelation
-exists at short lags, momentum is a confound that needs to be controlled.
-
-**EDA 5 — Feature correlation matrix**
-
-Pairwise correlations between all input features. Flags pairs above 0.85.
-
-Why this matters: correlated features inflate apparent model performance
-and cause coefficient instability. If FinBERT positive score and negative
-score are perfectly anti-correlated (which they should be), you only need
-one. If sentiment and price momentum are correlated, your model may attribute
-explanatory power to the wrong feature.
-
----
-
-## Key design principles
-
-**Every raw file is immutable**
-Raw downloaded files are never modified. Cleaning creates new files in
-`data/processed/`. Re-running cleaning with new parameters never risks
-corrupting source data.
-
-**Single source of truth for configuration**
-All constants live in `config.py`. No other file hard-codes a date, threshold,
-ticker, or path. Changing the train/test split means changing two lines in
-`config.py`, not hunting through six files.
-
-**Postgres + CSV dual write**
-Every pipeline result writes to both a CSV file and the Postgres database.
-This means the pipeline works whether or not the database is running —
-results are never lost. The database enables concurrent access from multiple
-services in later phases.
-
-**One docker-compose.yml for the whole project**
-As phases are added, new services are appended to the same file. Commented
-blocks for Phase 2+ services (Redis, MLflow, API, frontend) are already
-present — uncomment them when you reach that phase. There will never be a
-`docker-compose.phase2.yml`.
-
-**Gate checks between phases**
-Each phase ends with a checklist of required outputs. You do not proceed
-to the next phase until all gates pass. This prevents building a Phase 2
-model on Phase 1 data that was never properly validated.
+#### 4. Health Check
+```http
+GET /health
+```
+**Response:** `{"postgres": true}`
 
 ---
 
-## Interview talking points
+## Evaluation & Benchmarking
 
-**"How did you ensure your data was high quality?"**
+### Retrieval Benchmark (Recall@K, MRR, NDCG)
+Evaluate retrieval accuracy across 10 specialized financial query categories (company risk, supply chain, propagation, macro impact, competitor analysis, geographic exposure, etc.):
 
-"We ran three data quality experiments before training any model.
-For filings, we measured boilerplate removal — typically ~50% of raw tokens
-were noise. For prices, we checked missing trading days and outlier returns.
-We saved a data quality report table that documents these numbers per ticker.
-We also computed Cohen's κ between our auto-labels and manual annotations,
-with a hard gate of κ ≥ 0.70 before proceeding."
+```bash
+# Run full retrieval benchmark suite
+python src/retrieval/test_retrieval.py
 
-**"How did you prevent look-ahead bias?"**
+# Run quick 5-query validation
+python src/retrieval/test_retrieval.py --quick
 
-"We used strict chronological splits with a 20-trading-day embargo period
-between train and validation sets. We also ran a proof experiment: training
-the same model with a random split showed X% accuracy vs Y% with the time
-split — a Z-point gap that vanishes with correct splitting. This proves
-our pipeline is leak-free."
-
-**"Why FinBERT over other sentiment models?"**
-
-"FinBERT was fine-tuned specifically on financial text and achieves ~87%
-accuracy on Financial PhraseBank vs ~65% for VADER and ~72% for generic
-BERT. It correctly handles domain-specific language like 'headwinds' and
-'guidance revision' that generic models misclassify. We also validated it
-against manual annotations using Cohen's κ before accepting its labels."
-
-**"What was your train/val/test split strategy?"**
-
-"Chronological split with embargo. Train on 2021–2022, 20-day embargo,
-validate on early 2023, 20-day embargo, test on late 2023 into 2024.
-The test set was never touched until final evaluation. We chose a 5-day
-forward return window based on academic event study literature for filing
-reactions."
+# Benchmark specific category
+python src/retrieval/test_retrieval.py --category supply_chain
+```
+*Evaluates: Recall@5, Precision@5, Mean Reciprocal Rank (MRR), NDCG@5, and End-to-End Latency.*
 
 ---
 
-## Environment variables
+### Empirical Propagation Backtesting
+Test the graph risk propagation engine against documented historical disruptions:
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `FRED_API_KEY` | St. Louis Fed API key (free) | required |
-| `POSTGRES_USER` | DB username | `fintel` |
-| `POSTGRES_PASSWORD` | DB password | `fintel_dev_password` |
-| `POSTGRES_DB` | Database name | `fintel` |
-| `POSTGRES_HOST` | DB host (`postgres` in Docker) | `localhost` |
-| `TEST_TICKERS` | Comma-separated tickers for quick test runs | `AAPL,JPM,XOM` |
-| `JUPYTER_TOKEN` | Notebook login token | `fintel_notebook` |
+```bash
+# Run historical disruption backtest
+python src/agents/analytics/backtest_propagation.py
 
----
+# Dry-run validation (statistical and report logic only)
+python src/agents/analytics/backtest_propagation.py --dry-run
+```
 
-## Dependencies and why each one
-
-| Package | Version | Why |
-|---------|---------|-----|
-| `yfinance` | 0.2.40 | Free OHLCV data with auto-adjustment for corporate actions |
-| `fredapi` | 0.5.1 | Official FRED API client for macro data |
-| `transformers` | 4.40.1 | HuggingFace library — loads FinBERT |
-| `torch` | 2.3.0 | FinBERT inference backend |
-| `pandas` | 2.2.1 | Time series and tabular data handling |
-| `scipy` | 1.13.0 | Spearman correlation, ACF computation |
-| `scikit-learn` | 1.4.2 | Train/test split utilities, DummyClassifier for baseline |
-| `sqlalchemy` | 2.0.29 | ORM — `DataFrame.to_sql()` writes to Postgres |
-| `psycopg2-binary` | 2.9.9 | Postgres driver required by SQLAlchemy |
-| `python-dotenv` | 1.0.1 | Loads `.env` into `os.environ` for local dev |
-| `matplotlib` | 3.8.4 | EDA plots |
-| `seaborn` | 0.13.2 | Heatmaps and styled plots |
+**Backtested Events**:
+1. **2021 Suez Canal Blockage** (`Geography: egypt`): Evaluates supply chain congestion and shipping delay impacts on retail and automotive manufacturers.
+2. **2022 Shanghai COVID Lockdown** (`Geography: china`): Measures manufacturing and export halts across technology hardware and industrials.
+3. **2018 Section 232 Steel & Aluminum Tariffs** (`Input: steel`): Tests input cost inflation propagation to automotive and equipment manufacturers.
+4. **2021 Global Semiconductor Shortage Escalation** (`Input: semiconductors`): Evaluates production guidance cuts across automakers.
+5. **2022 McDonald's Russia Market Exit** (`Geography: russia`): Verifies corporate geopolitical risk disclosures against market exit impacts.
 
 ---
 
-## What comes next — Phase 2
+### Database Persistence Integration Tests
+Verify transactional persistence across the 6 normalized PostgreSQL agent tables:
 
-Phase 2 adds to this repository:
+```bash
+python scripts/test_agent_store.py
+```
 
-- `src/models/` — baseline and advanced models per module
-- `src/evaluation/` — metrics framework (F1, MCC, IC, Kupiec VaR backtest)
-- `src/drift/` — PSI and KS drift detection
-- Uncommenting `mlflow` and `redis` in `docker-compose.yml`
-- `db/init/02_phase2_schema.sql` — model run and experiment tracking tables
+---
 
-Phase 2 gate requirement: baseline model trained and evaluated on the test
-set with metrics documented before any complex model is attempted.
+## Data Contracts & Database Schemas
+
+### Relational Schema (PostgreSQL)
+
+```sql
+-- Core query execution row
+CREATE TABLE agent_queries (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    query               TEXT NOT NULL,
+    max_reflection_loops INTEGER,
+    k_per_hop           INTEGER,
+    answer              TEXT,
+    reasoning_chain     TEXT,
+    confidence          DOUBLE PRECISION,
+    follow_up_questions JSONB NOT NULL DEFAULT '[]',
+    citations           JSONB NOT NULL DEFAULT '[]',
+    reflection_count    INTEGER NOT NULL DEFAULT 0,
+    stopped_reason      VARCHAR(20) NOT NULL,
+    status              VARCHAR(20) NOT NULL DEFAULT 'pending',
+    error_message       TEXT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Normalized child tables linked via foreign key ON DELETE CASCADE:
+--   • agent_sub_questions  (query_id, sub_question_id, text, retrieval_focus)
+--   • agent_evidence       (query_id, evidence_id, source jsonb, text, reliability, recency, relevance, confidence)
+--   • agent_contradictions (query_id, evidence_ids, description, resolution)
+--   • agent_gaps           (query_id, sub_question_id, description)
+--   • agent_hypotheses     (query_id, statement, confidence, supporting_evidence_ids, limiting_factors)
+```
+
+---
+
+### Knowledge Graph Schema (Neo4j)
+
+```
+Nodes:
+  (:Company {ticker, name, sector})
+  (:Person {person_id, name, role})
+  (:Risk {risk_id, category, description})
+  (:Input {input_id, name, type})
+  (:Geography {geo_id, name})
+  (:Event {event_id, description, date})
+  (:FilingChunk {chunk_id, ticker, filing_date, section_id})
+  (:NewsArticle {article_id, title, url, published_date, urgency})
+  (:MacroSignal {signal_id, indicator, value, fetch_date})
+  (:MarketSignal {signal_id, ticker, price, volume_ratio, fetch_date})
+  (:InsiderTrade {trade_id, ticker, insider_name, shares, trade_type})
+
+Relationships:
+  (:Company)-[:SUPPLIES_TO {percentage, criticality}]->(:Company)
+  (:Company)-[:DEPENDS_ON]->(:Input)
+  (:Company)-[:EXPOSED_TO]->(:Geography)
+  (:Company)-[:FACES_RISK]->(:Risk)
+  (:Company)-[:COMPETES_WITH]->(:Company)
+  (:Company)-[:SOURCED_FROM]->(:Geography)
+  (:Event)-[:IMPACTED]->(:Company)
+  (:NewsArticle)-[:MENTIONS]->(:Company)
+  (:MacroSignal)-[:INFLUENCES]->(:Input)
+```
+
+---
+
+## Design Philosophy & Rigor
+
+1. **Explicit Source Trust Hierarchy**:
+   Every piece of retrieved evidence is weighted by its provenance (`config.SOURCE_TRUST`):
+   ```python
+   SOURCE_TRUST = {
+       "sec_filing"    : 1.00,  # Official regulatory disclosures
+       "company_ir"    : 0.95,  # Investor relations releases
+       "bloomberg"     : 0.90,  # Top-tier financial press
+       "reuters"       : 0.90,
+       "wsj"           : 0.85,
+       "market_data"   : 0.85,  # Real-time exchange prices
+       "macro_data"    : 0.75,  # Federal Reserve series
+       "newsapi"       : 0.65,  # Aggregated news
+       "reddit"        : 0.30,  # Unverified social sentiment
+   }
+   ```
+
+2. **Look-Ahead Bias Elimination & Embargo Standards**:
+   When training or evaluating quantitative models on financial data, random cross-validation leaks future information into the past. FIntel employs **strict chronological splits with 20-trading-day embargo windows** between train, validation, and test periods.
+
+3. **Honest Boundary Identification**:
+   In high-stakes institutional finance, knowing what the model *cannot* prove is as critical as knowing what it can. FIntel explicitly identifies:
+   - **Gaps**: Sub-questions that the available corpus could not answer.
+   - **Contradictions**: Direct disputes between regulatory filings and breaking news.
+   - **Limiting Factors**: Real-world caveats (e.g. static supply chain snapshots, missing spot quotes).
+
+---
+
+## License
+
+This repository is licensed under the Apache 2.0 License. See `LICENSE` for details.
