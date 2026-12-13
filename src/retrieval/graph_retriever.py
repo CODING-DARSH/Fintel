@@ -184,6 +184,7 @@ class GraphRetriever:
         risk_category   : Optional[str] = None,
         risk_subcategory: Optional[str] = None,
         severity        : Optional[str] = None,
+        keywords        : Optional[list[str]] = None,
         limit           : int = 30,
     ) -> list[GraphResult]:
         cat_filter = "AND toLower(r.category) CONTAINS toLower($category)" if risk_category else ""
@@ -191,22 +192,34 @@ class GraphRetriever:
                       if risk_subcategory else "")
         sev_filter = "AND rel.severity = $severity" if severity else ""
 
-        query = f"""
-            MATCH (c:Company)-[rel:EXPOSED_TO]->(r:Risk)
-            WHERE 1=1 {cat_filter}
-            {sub_filter} {sev_filter}
-            RETURN c.ticker        AS ticker,
-                   c.name          AS name,
-                   r.category      AS category,
-                   r.subcategory   AS subcategory,
-                   r.description   AS description,
-                   rel.severity    AS severity,
-                   rel.confidence  AS confidence,
-                   rel.filing_date AS filing_date,
-                   rel.source_chunk AS source_chunk
-            ORDER BY rel.confidence DESC
-            LIMIT $limit
-        """
+        stop = {"exposed", "exposure", "risk", "risks", "companies", "company", "face", "facing", "regulatory", "macro", "price"}
+        clean_kws = [k.lower() for k in (keywords or []) if k and k.lower() not in stop]
+        kw_filter = (
+            "AND ANY(kw IN $keywords WHERE "
+            "toLower(coalesce(r.description, '')) CONTAINS kw "
+            "OR toLower(coalesce(r.subcategory, '')) CONTAINS kw "
+            "OR toLower(coalesce(c.name, '')) CONTAINS kw)"
+            if clean_kws else ""
+        )
+
+        def _build_q(extra_filter: str) -> str:
+            return f"""
+                MATCH (c:Company)-[rel:EXPOSED_TO]->(r:Risk)
+                WHERE 1=1 {cat_filter}
+                {sub_filter} {sev_filter} {extra_filter}
+                RETURN c.ticker        AS ticker,
+                       c.name          AS name,
+                       r.category      AS category,
+                       r.subcategory   AS subcategory,
+                       r.description   AS description,
+                       rel.severity    AS severity,
+                       rel.confidence  AS confidence,
+                       rel.filing_date AS filing_date,
+                       rel.source_chunk AS source_chunk
+                ORDER BY rel.confidence DESC
+                LIMIT $limit
+            """
+
         params = {"limit": limit}
         if risk_category:
             params["category"] = risk_category
@@ -214,8 +227,26 @@ class GraphRetriever:
             params["subcategory"] = risk_subcategory
         if severity:
             params["severity"] = severity
+        if clean_kws:
+            params["keywords"] = clean_kws
 
-        rows = self._run(query, params)
+        rows = self._run(_build_q(kw_filter), params)
+        if not rows and clean_kws:
+            # Fallback without category constraint first (keyword-only across all risks),
+            # then category-only if still empty.
+            kw_only_q = f"""
+                MATCH (c:Company)-[rel:EXPOSED_TO]->(r:Risk)
+                WHERE 1=1 {sub_filter} {sev_filter} {kw_filter}
+                RETURN c.ticker AS ticker, c.name AS name, r.category AS category,
+                       r.subcategory AS subcategory, r.description AS description,
+                       rel.severity AS severity, rel.confidence AS confidence,
+                       rel.filing_date AS filing_date, rel.source_chunk AS source_chunk
+                ORDER BY rel.confidence DESC
+                LIMIT $limit
+            """
+            rows = self._run(kw_only_q, params)
+            if not rows:
+                rows = self._run(_build_q(""), params)
         results = []
         for row in rows:
             results.append(GraphResult(
@@ -355,15 +386,19 @@ class GraphRetriever:
         seg_filter = ("AND toLower(rel.segment) CONTAINS toLower($segment)"
                       if segment else "")
         query = f"""
-            MATCH (c:Company {ticker_clause})-[rel:COMPETES_WITH]->(comp:Company)
-            WHERE 1=1 {seg_filter}
+            MATCH (c:Company {ticker_clause})-[rel:COMPETES_WITH]-(comp:Company)
+            WHERE comp.ticker <> c.ticker
+              AND NOT comp.ticker CONTAINS ','
+              {seg_filter}
+            WITH comp, rel,
+                 CASE WHEN comp.ticker =~ '^[A-Z]{{1,6}}$' THEN 0 ELSE 1 END AS ticker_rank
             RETURN comp.ticker     AS ticker,
                    comp.name       AS name,
                    rel.segment     AS segment,
                    rel.confidence  AS confidence,
                    rel.source_chunk AS source_chunk,
                    rel.filing_date  AS filing_date
-            ORDER BY rel.confidence DESC
+            ORDER BY ticker_rank ASC, rel.confidence DESC
             LIMIT $limit
         """
         params = {"limit": limit}
@@ -394,16 +429,23 @@ class GraphRetriever:
     def get_causal_chains(
         self,
         cause_keyword: Optional[str] = None,
+        ticker       : Optional[str] = None,
         limit        : int = 20,
     ) -> list[GraphResult]:
-        keyword_filter = """
-            WHERE toLower(cause.description) CONTAINS toLower($keyword)
-               OR toLower(effect.description) CONTAINS toLower($keyword)
-        """ if cause_keyword else ""
+        where_clauses = []
+        if cause_keyword:
+            where_clauses.append(
+                "(toLower(cause.description) CONTAINS toLower($keyword) "
+                "OR toLower(effect.description) CONTAINS toLower($keyword))"
+            )
+        if ticker:
+            where_clauses.append("c.ticker = $ticker")
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
         query = f"""
             MATCH (cause:Event)-[rel:CAUSED]->(effect:Event)
-            {keyword_filter}
             OPTIONAL MATCH (c:Company)-[:IMPACTED_BY]->(effect)
+            {where_sql}
             RETURN cause.description  AS cause,
                    effect.description AS effect,
                    rel.mechanism      AS mechanism,
@@ -417,12 +459,14 @@ class GraphRetriever:
         params = {"limit": limit}
         if cause_keyword:
             params["keyword"] = cause_keyword
+        if ticker:
+            params["ticker"] = ticker.upper()
 
         rows = self._run(query, params)
         results = []
         for row in rows:
-            affected = row.get("affected_companies", [])
-            primary = cause_keyword or (affected[0] if affected else "causal_chain")
+            affected = [t for t in row.get("affected_companies", []) if t]
+            primary = affected[0] if affected else (ticker.upper() if ticker else (cause_keyword or "causal_chain"))
             results.append(GraphResult(
                 result_type   = "causal_chain",
                 primary_entity= primary,
@@ -468,6 +512,28 @@ class GraphRetriever:
             params["magnitude"] = magnitude
 
         rows = self._run(query, params)
+        # Supplement with filing-derived Risk nodes mentioning the indicator keyword
+        # when live MacroSignal edges are empty or sparse.
+        if len(rows) < limit and indicator:
+            kw = indicator.replace("_etf", "").replace("_", " ").split()[0]
+            fallback_q = """
+                MATCH (c:Company)-[rel:EXPOSED_TO]->(r:Risk)
+                WHERE toLower(r.description) CONTAINS toLower($kw)
+                   OR toLower(r.subcategory) CONTAINS toLower($kw)
+                RETURN c.ticker AS ticker, c.name AS name,
+                       $indicator AS indicator, 'unknown' AS direction,
+                       rel.severity AS magnitude, null AS value,
+                       rel.filing_date AS fetch_date, rel.severity AS impact_magnitude
+                ORDER BY rel.confidence DESC
+                LIMIT $limit
+            """
+            seen = {r.get("ticker") for r in rows if r.get("ticker")}
+            for fr in self._run(fallback_q, {"kw": kw, "indicator": indicator, "limit": limit}):
+                if fr.get("ticker") not in seen:
+                    rows.append(fr)
+                    seen.add(fr.get("ticker"))
+                    if len(rows) >= limit:
+                        break
         results = []
         for row in rows:
             mag_map = {"critical": 1.0, "high": 0.8, "medium": 0.6, "low": 0.4}
@@ -494,34 +560,50 @@ class GraphRetriever:
         self,
         ticker   : Optional[str] = None,
         urgency  : Optional[str] = None,
+        keywords : Optional[list[str]] = None,
         days_back: int = 30,
         limit    : int = 20,
     ) -> list[GraphResult]:
         ticker_clause = "{ticker: $ticker}" if ticker else ""
         urg_filter = "AND n.urgency = $urgency" if urgency else ""
-        query = f"""
-            MATCH (n:NewsArticle)-[rel:MENTIONS]->(c:Company {ticker_clause})
-            WHERE 1=1 {urg_filter}
-            RETURN c.ticker        AS ticker,
-                   n.article_id    AS article_id,
-                   n.title         AS title,
-                   n.summary       AS summary,
-                   n.event_type    AS event_type,
-                   n.urgency       AS urgency,
-                   n.published_date AS published_date,
-                   n.url           AS url,
-                   rel.sentiment   AS sentiment,
-                   rel.role        AS role
-            ORDER BY n.published_date DESC
-            LIMIT $limit
-        """
+        stop = {"breaking", "news", "recent", "affecting", "sector", "about"}
+        clean_kws = [k.lower() for k in (keywords or []) if k and k.lower() not in stop]
+        kw_filter = (
+            "AND ANY(kw IN $keywords WHERE "
+            "toLower(coalesce(n.title, '')) CONTAINS kw "
+            "OR toLower(coalesce(n.summary, '')) CONTAINS kw)"
+            if (clean_kws and not ticker) else ""
+        )
+
+        def _build_q(extra: str) -> str:
+            return f"""
+                MATCH (n:NewsArticle)-[rel:MENTIONS]->(c:Company {ticker_clause})
+                WHERE 1=1 {urg_filter} {extra}
+                RETURN c.ticker        AS ticker,
+                       n.article_id    AS article_id,
+                       n.title         AS title,
+                       n.summary       AS summary,
+                       n.event_type    AS event_type,
+                       n.urgency       AS urgency,
+                       n.published_date AS published_date,
+                       n.url           AS url,
+                       rel.sentiment   AS sentiment,
+                       rel.role        AS role
+                ORDER BY n.published_date DESC
+                LIMIT $limit
+            """
+
         params = {"limit": limit}
         if ticker:
             params["ticker"] = ticker.upper()
         if urgency:
             params["urgency"] = urgency
+        if clean_kws and not ticker:
+            params["keywords"] = clean_kws
 
-        rows = self._run(query, params)
+        rows = self._run(_build_q(kw_filter), params)
+        if not rows and kw_filter:
+            rows = self._run(_build_q(""), params)
         results = []
         for row in rows:
             urg_map = {"breaking": 1.0, "high": 0.8, "medium": 0.6, "low": 0.4}

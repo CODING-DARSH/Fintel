@@ -79,6 +79,7 @@ RISK_KEYWORDS = {
 MACRO_KEYWORDS = {
     "oil"      : "oil_wti",
     "crude"    : "oil_wti",
+    "fuel"     : "oil_wti",
     "gas"      : "natural_gas",
     "steel"    : "steel_etf",
     "copper"   : "copper",
@@ -161,8 +162,8 @@ class QueryParser:
         # 1. Extract tickers and company names
         pq.tickers = self._extract_tickers(query, q_lower)
 
-        # 2. Detect intent
-        pq.intent = self._detect_intent(q_lower)
+        # 2. Detect intent (pass has_ticker since q_lower is lowercased)
+        pq.intent = self._detect_intent(q_lower, has_ticker=bool(pq.tickers))
 
         # 3. Extract risk categories
         pq.risk_categories = self._extract_risks(q_lower)
@@ -215,13 +216,19 @@ class QueryParser:
 
         return list(dict.fromkeys(found))  # deduplicate, preserve order
 
-    def _detect_intent(self, q: str) -> str:
+    def _detect_intent(self, q: str, has_ticker: bool = False) -> str:
         """Rule-based intent detection from query text."""
         # Order matters — more specific patterns first
 
         if any(x in q for x in ["propagat", "chain reaction", "downstream",
                                   "affect if", "impact if", "what if",
-                                  "mine disrupt", "port congest"]):
+                                  "mine disrupt", "port congest",
+                                  "could disrupt", "how would", "cascade"]):
+            return "propagation"
+
+        if has_ticker and any(x in q for x in ["how does", "how do"]) and any(
+            x in q for x in ["affect", "impact", "disrupt"]
+        ):
             return "propagation"
 
         if any(x in q for x in ["supply chain", "depend on", "depends on",
@@ -229,14 +236,22 @@ class QueryParser:
                                   "sourced from"]):
             return "supply_chain"
 
+        if any(x in q for x in ["news", "recent", "latest", "today",
+                                  "announced", "filed", "reported"]):
+            return "news_query"
+
         if any(x in q for x in ["who else", "which companies", "other companies",
                                   "all companies", "sector", "industry"]):
+            if any(x in q for x in ["oil", "steel", "copper", "fed rate",
+                                      "inflation", "macro", "commodity",
+                                      "interest rate", "currency"]):
+                return "macro_impact"
             if any(x in q for x in ["risk", "exposed", "face", "affect"]):
                 return "shared_risk"
 
-        if any(x in q for x in ["risk", "exposed to", "faces", "vulnerable",
-                                  "threat", "concern"]):
-            if len(re.findall(r"\b[A-Z]{2,6}\b", q)) > 0:
+        if any(x in q for x in ["risk", "exposed to", "faces", "face",
+                                  "vulnerable", "threat", "concern", "disclose"]):
+            if has_ticker:
                 return "risk_query"
             return "shared_risk"
 
@@ -261,8 +276,8 @@ class QueryParser:
                                   "led to", "resulted in"]):
             return "causal_query"
 
-        if any(x in q for x in ["china", "india", "europe", "asia",
-                                  "geography", "region", "country"]):
+        if any(x in q for x in ["china", "india", "europe", "asia", "middle east",
+                                  "concentrated in", "geography", "region", "country"]):
             return "geographic_query"
 
         if any(x in q for x in ["volume", "price move", "52 week",
@@ -352,6 +367,9 @@ class QueryParser:
             "was","were","does","do","did","has","have","had","will","would",
             "could","should","the","a","an","and","or","but","in","on","at",
             "to","for","of","with","by","from","tell","me","about","give",
+            "caused","cause","affect","affected","disrupt","increase","increased",
+            "decrease","decreased","company","companies","main","business",
+            "risk","risks","disclose","face","faces",
         }
         words = re.findall(r"\b[a-z][a-z]{2,}\b", q)
         return [w for w in words if w not in stops]

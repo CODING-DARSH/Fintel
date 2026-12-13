@@ -41,8 +41,10 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
 from collections import defaultdict
+from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+load_dotenv(dotenv_path=Path(__file__).parent.parent.parent / ".env", override=False)
 
 from src.retrieval.graph_retriever  import GraphRetriever
 from src.retrieval.vector_retriever import VectorRetriever
@@ -606,21 +608,24 @@ class RetrievalEvaluator:
             return self.graph.get_company_risks(ticker)
         if method == "get_shared_risk_companies":
             cat = pq.risk_categories[0] if pq.risk_categories else "macro_risk"
-            return self.graph.get_shared_risk_companies(cat)
+            return self.graph.get_shared_risk_companies(cat, keywords=pq.keywords)
         if method == "get_supply_chain" and ticker:
             return self.graph.get_supply_chain(ticker)
         if method == "get_propagation_risks" and ticker:
-            return self.graph.get_propagation_risks(ticker)
+            res = self.graph.get_propagation_risks(ticker)
+            if not res:
+                res = self.graph.get_supply_chain(ticker) or self.graph.get_company_risks(ticker)
+            return res
         if method == "get_competitors" and ticker:
             return self.graph.get_competitors(ticker)
         if method == "get_causal_chains":
             kw = pq.keywords[0] if pq.keywords else ""
-            return self.graph.get_causal_chains(kw)
+            return self.graph.get_causal_chains(kw, ticker=ticker)
         if method == "get_macro_impact":
             ind = pq.macro_indicators[0] if pq.macro_indicators else "oil"
             return self.graph.get_macro_impact(ind)
-        if method == "get_news_impact" and ticker:
-            return self.graph.get_news_impact(ticker)
+        if method == "get_news_impact":
+            return self.graph.get_news_impact(ticker, keywords=pq.keywords)
         if method == "get_executive_changes":
             return self.graph.get_executive_changes(ticker)
         if method == "get_geographic_exposure":
