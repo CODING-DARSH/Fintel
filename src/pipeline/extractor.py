@@ -26,6 +26,9 @@ import threading
 from pathlib import Path
 from typing import Optional
 from itertools import cycle
+from dotenv import load_dotenv
+
+load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env", override=False)
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)-8s %(message)s")
 log = logging.getLogger(__name__)
@@ -49,7 +52,6 @@ TICKERS = [
 RETRY_DELAY   = 10
 REQUEST_DELAY = 1.0
 MAX_ATTEMPTS  = 6
-
 
 # ---------------------------------------------------------------------------
 # Keys
@@ -94,31 +96,37 @@ log.info(f"Keys: Gemini={len(GEMINI_KEYS)} Groq={len(GROQ_KEYS)} "
 # API callers
 # ---------------------------------------------------------------------------
 
+GEMINI_MODEL       = os.getenv("GEMINI_MODEL",       "gemini-flash-latest")
+GROQ_EXTRACT_MODEL = os.getenv("GROQ_EXTRACT_MODEL", "openai/gpt-oss-120b")
+
+
 def _call_gemini(key: str, prompt: str) -> str:
     from google import genai
     from google.genai import types
 
     client = genai.Client(api_key=key)
     response = client.models.generate_content(
-        model="gemini-3.6-flash",
+        model=GEMINI_MODEL,
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=(
                 "You are a financial intelligence extraction engine. "
                 "Return ONLY valid JSON. No explanation, no markdown, no backticks."
             ),
+            response_mime_type="application/json",
             temperature=0.1,
             max_output_tokens=8000,
         ),
     )
-    return response.text.strip()
+    return (response.text or "").strip()
 
 
 def _call_groq(key: str, prompt: str) -> str:
     from groq import Groq
     client = Groq(api_key=key)
+    print(f"[groq] prompt chars={len(prompt):,} "f"bytes={len(prompt.encode('utf-8')):,}")
     response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model=GROQ_EXTRACT_MODEL,
         messages=[
             {
                 "role": "system",
@@ -129,10 +137,11 @@ def _call_groq(key: str, prompt: str) -> str:
             },
             {"role": "user", "content": prompt},
         ],
-        max_tokens=8000,
+        max_tokens=4000,
         temperature=0.1,
+          
     )
-    return response.choices[0].message.content.strip()
+    return (response.choices[0].message.content or "").strip()
 
 
 CALLERS = {"gemini": _call_gemini, "groq": _call_groq}
@@ -142,28 +151,43 @@ CALLERS = {"gemini": _call_gemini, "groq": _call_groq}
 # Unified call with rotation + retry
 # ---------------------------------------------------------------------------
 
+def _parse_json_response(raw: str) -> dict:
+    cleaned = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    if not cleaned:
+        raise ValueError("Empty response from LLM")
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(cleaned[start : end + 1])
+        raise
+
+
 def call_llm(prompt: str, attempt: int = 0) -> Optional[dict]:
-    if attempt >= MAX_ATTEMPTS:
+    max_attempts = max(MAX_ATTEMPTS, len(_rotation_list))
+    if attempt >= max_attempts:
         log.error("Max attempts reached — skipping chunk")
         return None
 
     provider, key = get_next()
     try:
         raw = CALLERS[provider](key, prompt)
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-        return json.loads(raw.strip())
+        return _parse_json_response(raw)
 
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, ValueError) as e:
         log.warning(f"[{provider}] JSON error attempt {attempt+1}: {str(e)[:60]}")
-        time.sleep(2)
+        time.sleep(1)
         return call_llm(prompt, attempt + 1)
 
     except Exception as e:
         err = str(e).lower()
         if any(x in err for x in ["429","quota","rate","limit","exceeded","too many"]):
-            log.warning(f"[{provider}] Rate limit — waiting {RETRY_DELAY}s...")
-            time.sleep(RETRY_DELAY)
+            log.warning(f"[{provider}] Rate limit on key — rotating...")
+            if attempt >= len(_rotation_list) // 2:
+                time.sleep(RETRY_DELAY)
         else:
             log.error(f"[{provider}] Error: {str(e)[:100]}")
         return call_llm(prompt, attempt + 1)
@@ -180,7 +204,15 @@ def build_prompt(chunk: dict) -> str:
     if chunk.get("overlap_previous"):
         context += f"[Overlap from previous chunk: {chunk['overlap_previous']}]\n"
 
-    return f"""Extract comprehensive structured financial intelligence.
+    return f"""Extract ONLY factual, explicitly disclosed financial and supply-chain intelligence from the text below.
+
+STRICT RULES:
+1. Ground every item in the text. Include a verbatim "evidence_quote" (8-20 words copied from the text) for risks, concentrations, causal chains, relations, and dependencies.
+2. NEVER invent unstated facts, percentages, tickers, or speculative 2nd-order impacts. If a field is not explicitly stated, use null or [].
+3. "entities.companies": ONLY real named organizations (competitors, suppliers, customers, partners, regulators, targets). NEVER include business models (e.g. "direct-to-consumer"), factory/building names (e.g. "Fremont Factory"), generic roles, or product names as companies.
+4. "entities.geographies" & "geographic_concentrations": ONLY operational, sourcing, manufacturing, or revenue-exposed countries/regions (use standard country names like "China", "Taiwan", "United States"). NEVER include state of incorporation (e.g. "Delaware") or HQ street/city boilerplate unless operational risk is explicitly tied to it.
+5. "concentration_disclosures": ONLY genuine supplier, customer, geographic, or input dependencies/vulnerabilities—NEVER the company's own market share or competitive dominance.
+6. "relations": Use exact ticker/canonical entity names where known; only emit relations explicitly supported by the text.
 
 Company: {chunk['ticker']}
 Filing: {chunk['filing_type']} dated {chunk['filing_date']}
@@ -190,8 +222,8 @@ Section: {chunk['section_name']}
 TEXT TO ANALYZE:
 {chunk['text']}
 
-Return a JSON object with EXACTLY this structure
-(null for missing fields, [] for missing lists, never omit a key):
+Return a JSON object with EXACTLY these top-level keys
+(null for missing scalar fields, [] for empty lists, never omit a top-level key):
 
 {{
   "entities": {{
@@ -211,39 +243,32 @@ Return a JSON object with EXACTLY this structure
     "regulators": ["string"],
     "geographies": ["string"]
   }},
-  "financial_signals": [
-    {{
-      "type": "revenue_growth|revenue_decline|margin_expansion|margin_compression|debt_increase|debt_reduction|guidance_raised|guidance_lowered|beat_earnings|missed_earnings|cost_increase|cost_reduction",
-      "metric": "string", "direction": "up|down|flat", "magnitude": "low|medium|high",
-      "value": "string or null", "cause": "string or null",
-      "timeframe": "string or null", "confidence": 0.0
-    }}
-  ],
   "risk_signals": [
     {{
       "category": "macro_risk|competition_risk|regulatory_risk|supply_chain_risk|execution_risk|litigation_risk|cyber_risk|esg_risk|financial_risk|geopolitical_risk|talent_risk|technology_risk",
-      "subcategory": "string", "severity": "low|medium|high|critical",
-      "description": "string", "affected_segments": ["string"],
-      "mitigation_mentioned": true, "mitigation": "string or null",
-      "forward_looking": true, "confidence": 0.0
-    }}
-  ],
-  "risk_language_signals": [
-    {{
-      "risk_topic": "string", "exact_phrase": "string (max 50 words)",
-      "intensity_markers": ["string"], "intensity_level": "low|medium|high|critical",
-      "certainty_level": "possible|probable|likely|certain",
-      "hedging_language_used": true, "is_quantified": true,
-      "quantification": "string or null", "forward_looking": true, "confidence": 0.0
+      "subcategory": "string",
+      "severity": "low|medium|high|critical",
+      "description": "string",
+      "affected_segments": ["string"],
+      "mitigation_mentioned": true,
+      "mitigation": "string or null",
+      "forward_looking": true,
+      "evidence_quote": "string",
+      "confidence": 0.0
     }}
   ],
   "concentration_disclosures": [
     {{
-      "type": "supplier|customer|geography|product|channel|employee|technology",
-      "entity_named": "string or null", "ticker": "string or null",
-      "percentage": "string or null", "absolute_value": "string or null",
-      "dependency_level": "low|medium|high|critical", "risk_if_lost": "string",
-      "mitigation": "string or null", "trend": "increasing|stable|decreasing|unknown",
+      "type": "supplier|customer|geography|product|channel|technology",
+      "entity_named": "string or null",
+      "ticker": "string or null",
+      "percentage": "string or null",
+      "absolute_value": "string or null",
+      "dependency_level": "low|medium|high|critical",
+      "risk_if_lost": "string",
+      "mitigation": "string or null",
+      "trend": "increasing|stable|decreasing|unknown",
+      "evidence_quote": "string",
       "confidence": 0.0
     }}
   ],
@@ -252,146 +277,81 @@ Return a JSON object with EXACTLY this structure
       "risk_being_hedged": "currency|commodity|interest_rate|credit|equity|other",
       "specific_risk": "string",
       "instrument": "futures|options|swaps|forward_contracts|insurance|natural_hedge|other",
-      "coverage_percentage": "string or null", "notional_value": "string or null",
-      "implication": "string", "confidence": 0.0
+      "coverage_percentage": "string or null",
+      "notional_value": "string or null",
+      "implication": "string",
+      "confidence": 0.0
     }}
   ],
   "litigation_signals": [
     {{
       "case_type": "patent|antitrust|employment|regulatory|environmental|securities|consumer|contract|other",
-      "plaintiff": "string or null", "defendant": "string or null",
-      "regulator_involved": "string or null", "description": "string",
-      "claimed_amount": "string or null", "potential_exposure": "string or null",
+      "plaintiff": "string or null",
+      "defendant": "string or null",
+      "regulator_involved": "string or null",
+      "description": "string",
+      "claimed_amount": "string or null",
+      "potential_exposure": "string or null",
       "stage": "investigation|filed|discovery|trial|appeal|settled|dismissed|ongoing",
-      "management_assessment": "string or null", "confidence": 0.0
-    }}
-  ],
-  "segment_performance": [
-    {{
-      "segment_name": "string", "direction": "growth|decline|flat|mixed",
-      "magnitude": "low|medium|high", "revenue_mentioned": "string or null",
-      "margin_mentioned": "string or null", "management_explanation": "string",
-      "key_drivers": ["string"], "key_headwinds": ["string"],
-      "outlook": "string or null", "confidence": 0.0
-    }}
-  ],
-  "debt_covenant_signals": [
-    {{
-      "covenant_type": "financial_ratio|leverage|interest_coverage|liquidity|other",
-      "description": "string", "threshold": "string or null",
-      "current_headroom": "string or null", "breach_risk": "low|medium|high|critical",
-      "consequence_if_breached": "string or null", "confidence": 0.0
-    }}
-  ],
-  "off_balance_sheet": [
-    {{
-      "type": "operating_lease|guarantee|contingent_liability|SPV|joint_venture|take_or_pay|purchase_commitment|other",
-      "description": "string", "estimated_value": "string or null",
-      "timeframe": "string or null", "risk_level": "low|medium|high",
-      "trigger_condition": "string or null", "confidence": 0.0
-    }}
-  ],
-  "management_tone": {{
-    "overall_tone": "confident|cautious|defensive|optimistic|pessimistic|neutral|mixed",
-    "tone_indicators": ["string"], "deflection_detected": true,
-    "blame_externalized": true, "blame_targets": ["string"],
-    "forward_confidence": "high|medium|low",
-    "unusual_language": "string or null", "confidence": 0.0
-  }},
-  "strategic_signals": [
-    {{
-      "type": "market_expansion|market_exit|acquisition|divestiture|partnership|product_launch|restructuring|leadership_change|capital_allocation|new_business_model",
-      "description": "string", "markets": ["string"],
-      "companies_involved": ["string"],
-      "stage": "announced|in_progress|completed|planned",
-      "financial_impact": "string or null", "confidence": 0.0
+      "management_assessment": "string or null",
+      "confidence": 0.0
     }}
   ],
   "causal_chains": [
     {{
-      "cause": "string", "effect": "string", "affected_entity": "string",
-      "mechanism": "string", "timeframe": "string or null", "confidence": 0.0
+      "cause": "string",
+      "effect": "string",
+      "affected_entity": "string",
+      "mechanism": "string",
+      "timeframe": "string or null",
+      "evidence_quote": "string",
+      "confidence": 0.0
     }}
   ],
   "relations": [
     {{
       "from": "string",
       "relation": "COMPETES_WITH|SUPPLIES_TO|BUYS_FROM|PARTNERS_WITH|EXPOSED_TO|CAUSED|IMPACTED_BY|REGULATES|OWNS|DIVESTED|ACQUIRED|DEPENDS_ON|HEDGES|LITIGATES_AGAINST",
-      "to": "string", "segment": "string or null",
+      "to": "string",
+      "segment": "string or null",
       "magnitude": "low|medium|high or null",
-      "timeframe": "string or null", "confidence": 0.0
+      "timeframe": "string or null",
+      "evidence_quote": "string",
+      "confidence": 0.0
     }}
   ],
   "dependency_chains": [
     {{
-      "entity": "string", "ticker": "string or null",
+      "entity": "string",
+      "ticker": "string or null",
       "depends_on": [
         {{
           "input": "string",
           "input_type": "commodity|component|energy|labor|service|technology|capital",
-          "suppliers_named": ["string"], "supplier_geographies": ["string"],
+          "suppliers_named": ["string"],
+          "supplier_geographies": ["string"],
           "criticality": "low|medium|high|critical",
           "substitutability": "low|medium|high",
-          "concentration_risk": true, "cost_share": "string or null",
+          "concentration_risk": true,
+          "cost_share": "string or null",
+          "evidence_quote": "string",
           "confidence": 0.0
         }}
       ]
     }}
   ],
-  "propagation_risks": [
-    {{
-      "trigger_event_type": "mine_disruption|port_congestion|trade_policy_change|labor_strike|natural_disaster|sanctions|currency_move|energy_shock|regulatory_change|geopolitical_event|pandemic|logistics_disruption",
-      "trigger_geography": "string", "input_affected": "string",
-      "first_order_impact": {{
-        "entity": "string", "ticker": "string or null",
-        "impact_type": "cost_increase|supply_shortage|production_halt|delivery_delay|revenue_loss",
-        "severity": "low|medium|high|critical", "lag_time": "string", "confidence": 0.0
-      }},
-      "second_order_impact": {{
-        "entity": "string", "ticker": "string or null",
-        "impact_type": "cost_increase|supply_shortage|production_halt|delivery_delay|margin_compression",
-        "severity": "low|medium|high", "lag_time": "string", "confidence": 0.0
-      }},
-      "historical_precedent": "string or null", "confidence": 0.0
-    }}
-  ],
-  "input_cost_sensitivity": [
-    {{
-      "input": "string", "cost_share": "string or null",
-      "price_passthrough": "low|medium|high|full",
-      "passthrough_lag": "string or null", "historical_pattern": "string or null",
-      "hedging_mentioned": true, "hedging_description": "string or null",
-      "confidence": 0.0
-    }}
-  ],
   "geographic_concentrations": [
     {{
-      "entity": "string", "concentrated_in": "string",
+      "entity": "string",
+      "concentrated_in": "string",
       "concentration_type": "production|sourcing|revenue|workforce|regulatory",
       "concentration_percentage": "string or null",
       "risk_events_applicable": ["string"],
-      "mitigation": "string or null", "confidence": 0.0
+      "mitigation": "string or null",
+      "evidence_quote": "string",
+      "confidence": 0.0
     }}
-  ],
-  "forward_looking_statements": [
-    {{
-      "type": "guidance|outlook|projection|strategy|warning|commitment",
-      "direction": "positive|negative|neutral|mixed",
-      "metric": "string or null", "description": "string",
-      "timeframe": "string or null", "confidence": 0.0
-    }}
-  ],
-  "chunk_metadata": {{
-    "topics": ["string"], "primary_theme": "string",
-    "has_numbers": true, "has_guidance": true,
-    "has_competitor_mentions": true, "has_risk_disclosure": true,
-    "has_causal_language": true, "has_supply_chain_content": true,
-    "has_dependency_disclosure": true, "has_litigation": true,
-    "has_hedging_disclosure": true, "has_segment_breakdown": true,
-    "has_covenant_disclosure": true, "has_concentration_disclosure": true,
-    "information_density": "low|medium|high",
-    "filing_specific_context": "string or null"
-  }}
+  ]
 }}
 
 Return ONLY the JSON object. No explanation, no markdown, no backticks."""

@@ -42,10 +42,10 @@ if DB_CHANNEL_BINDING:
 
 
 # ── Groq (LLM) ────────────────────────────────────────────────────────────────
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-GROQ_MODEL   = os.getenv("GROQ_MODEL",   "llama-3.3-70b-versatile")
-# Swap to llama-3.1-70b-versatile for harder reasoning tasks
-# Swap to mixtral-8x7b-32768 for long-context filing analysis
+GROQ_API_KEY = os.getenv("GROQ_API_KEY_1") or os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL   = os.getenv("GROQ_MODEL",   "qwen/qwen3.8-27b")
+# Swap to openai/gpt-oss-120b for harder reasoning/extraction tasks
+# Swap to openai/gpt-oss-20b for fast lightweight tasks
 
 # ── Tavily (web search) ───────────────────────────────────────────────────────
 TAVILY_API_KEY   = os.getenv("TAVILY_API_KEY",   "")

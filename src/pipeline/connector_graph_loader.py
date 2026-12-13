@@ -1,20 +1,3 @@
-# =============================================================================
-# src/pipeline/connector_graph_loader.py
-# =============================================================================
-# Reads ALL accumulated connector data from disk and loads into Neo4j.
-# Run this ONCE after graph_loader.py has already loaded filings.
-# Then run daily after each connector run to keep graph fresh.
-#
-# Reads from:
-#   data/news/extracted/YYYY-MM-DD/articles.json
-#   data/macro/YYYY-MM-DD.json
-#   data/market/YYYY-MM-DD.json
-#
-# Usage:
-#   python src/pipeline/connector_graph_loader.py          # load everything
-#   python src/pipeline/connector_graph_loader.py --today  # today only
-#   python src/pipeline/connector_graph_loader.py --date 2024-01-15
-
 import sys
 import json
 import logging
@@ -30,22 +13,21 @@ NEO4J_HOST     = os.getenv("NEO4J_HOST", "localhost")
 NEO4J_PORT     = int(os.getenv("NEO4J_PORT", "7687"))
 NEO4J_USER     = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
+NEO4J_URI      = os.getenv("NEO4J_URI", "")
 
 NEWS_EXTRACTED_DIR = Path("data/news/extracted")
 MACRO_DIR          = Path("data/macro")
 MARKET_DIR         = Path("data/market")
 
-# ---------------------------------------------------------------------------
-# Neo4j client
-# ---------------------------------------------------------------------------
 _driver = None
 
 def get_neo4j():
     global _driver
     if _driver is None:
         from neo4j import GraphDatabase
+        uri = NEO4J_URI if NEO4J_URI else f"bolt://{NEO4J_HOST}:{NEO4J_PORT}"
         _driver = GraphDatabase.driver(
-            f"bolt://{NEO4J_HOST}:{NEO4J_PORT}",
+            uri,
             auth=(NEO4J_USER, NEO4J_PASSWORD)
         )
         _driver.verify_connectivity()
@@ -57,10 +39,6 @@ def run_query(query: str, params: dict = None):
     with get_neo4j().session() as session:
         return session.run(query, params or {}).data()
 
-
-# ---------------------------------------------------------------------------
-# Schema additions for connector nodes
-# ---------------------------------------------------------------------------
 
 def setup_connector_schema():
     constraints = [
@@ -91,10 +69,6 @@ def setup_connector_schema():
     log.info("Connector schema ready.")
 
 
-# ---------------------------------------------------------------------------
-# News loading
-# ---------------------------------------------------------------------------
-
 def load_news_file(filepath: Path) -> int:
     data     = json.load(open(filepath))
     loaded   = 0
@@ -116,7 +90,6 @@ def load_news_file(filepath: Path) -> int:
         urgency    = extraction.get("urgency", "medium")
         relevance  = extraction.get("relevance_score", 0.5)
 
-        # Create NewsArticle node
         run_query("""
             MERGE (n:NewsArticle {article_id: $article_id})
             ON CREATE SET n.title          = $title,
@@ -136,7 +109,6 @@ def load_news_file(filepath: Path) -> int:
             "urgency": urgency, "relevance": relevance,
         })
 
-        # Link to mentioned companies
         for company in extraction.get("companies_mentioned", []):
             ticker = (company.get("ticker") or "").upper()
             name   = company.get("name", "")
@@ -165,7 +137,6 @@ def load_news_file(filepath: Path) -> int:
                 "role": role, "sent": sent, "pub_date": pub_date,
             })
 
-        # Link supply chain signals
         for sc in extraction.get("supply_chain_signals", []):
             trigger = sc.get("trigger", "")
             geo     = sc.get("trigger_geography")
@@ -224,7 +195,6 @@ def load_news_file(filepath: Path) -> int:
                     "lag": lag, "pub_date": pub_date,
                 })
 
-        # Link macro signals from news
         for macro in extraction.get("macro_signals", []):
             indicator = macro.get("indicator", "other")
             direction = macro.get("direction", "flat")
@@ -280,10 +250,6 @@ def load_all_news(date_filter: Optional[str] = None) -> int:
     return total
 
 
-# ---------------------------------------------------------------------------
-# Macro loading
-# ---------------------------------------------------------------------------
-
 def load_macro_file(filepath: Path) -> int:
     data       = json.load(open(filepath))
     fetch_date = data.get("date", filepath.stem)
@@ -303,7 +269,6 @@ def load_macro_file(filepath: Path) -> int:
         "credit_spread_hy": ["ALL"],
     }
 
-    # Load commodity + currency signals
     all_signals = {
         **data.get("commodities", {}),
         **data.get("currencies", {}),
@@ -335,7 +300,6 @@ def load_macro_file(filepath: Path) -> int:
             "impact": impact_dir, "fetch_date": fetch_date,
         })
 
-        # Link to affected companies
         affected = SECTOR_MAP.get(name, [])
         if "ALL" in affected:
             run_query("""
@@ -359,7 +323,6 @@ def load_macro_file(filepath: Path) -> int:
 
         loaded += 1
 
-    # Load FRED series latest values
     for name, observations in data.get("fred", {}).items():
         if not observations:
             continue
@@ -405,10 +368,6 @@ def load_all_macro(date_filter: Optional[str] = None) -> int:
     return total
 
 
-# ---------------------------------------------------------------------------
-# Market loading
-# ---------------------------------------------------------------------------
-
 def load_market_file(filepath: Path) -> int:
     data       = json.load(open(filepath))
     fetch_date = data.get("date", filepath.stem)
@@ -416,7 +375,6 @@ def load_market_file(filepath: Path) -> int:
 
     for ticker, tdata in data.get("tickers", {}).items():
 
-        # Update Company node with latest market data
         run_query("""
             MATCH (c:Company {ticker: $ticker})
             SET c.latest_price      = $price,
@@ -441,7 +399,6 @@ def load_market_file(filepath: Path) -> int:
             "fetch_date" : fetch_date,
         })
 
-        # Create MarketSignal nodes for notable events
         for signal in tdata.get("signals", []):
             signal_id = f"mkt_{ticker}_{signal['type']}_{fetch_date}"
             run_query("""
@@ -488,10 +445,6 @@ def load_all_market(date_filter: Optional[str] = None) -> int:
     return total
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 def main():
     args        = sys.argv[1:]
     today_only  = "--today" in args
@@ -520,7 +473,6 @@ def main():
     log.info("Loading market data...")
     market_count = load_all_market(date_filter)
 
-    # Graph stats
     try:
         node_count = run_query("MATCH (n) RETURN count(n) as c")[0]["c"]
         rel_count  = run_query("MATCH ()-[r]->() RETURN count(r) as c")[0]["c"]

@@ -51,6 +51,7 @@ log = logging.getLogger(__name__)
 NEWS_API_KEY   = os.getenv("NEWS_API_KEY", "")
 GROQ_API_KEY   = os.getenv("GROQ_API_KEY", "")
 NEO4J_HOST     = os.getenv("NEO4J_HOST", "localhost")
+NEO4J_URI      = os.getenv("NEO4J_URI", "")
 NEO4J_PORT     = int(os.getenv("NEO4J_PORT", "7687"))
 NEO4J_USER     = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
@@ -117,7 +118,7 @@ def get_neo4j():
     global _driver
     if _driver is None:
         from neo4j import GraphDatabase
-        uri     = f"bolt://{NEO4J_HOST}:{NEO4J_PORT}"
+        uri     = NEO4J_URI if NEO4J_URI else f"bolt://{NEO4J_HOST}:{NEO4J_PORT}"
         _driver = GraphDatabase.driver(uri, auth=(NEO4J_USER, NEO4J_PASSWORD))
     return _driver
 
@@ -536,4 +537,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()  
+    main()

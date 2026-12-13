@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 CLUSTERS_DIR      = Path("data/clusters")
 CHROMA_HOST       = os.getenv("CHROMA_HOST", "localhost")
 CHROMA_PORT       = int(os.getenv("CHROMA_PORT", "8000"))
-GROQ_API_KEY      = os.getenv("GROQ_API_KEY")
+GROQ_API_KEY      = os.getenv("GROQ_API_KEY_1") or os.getenv("GROQ_API_KEY")
 COLLECTION_CHUNKS = "chunks"
 COLLECTION_HEADS  = "cluster_heads"
 
@@ -243,8 +243,9 @@ Changes", "Cloud Revenue Growth"). No explanation, no punctuation besides
 spaces, just the label."""
 
     try:
+        cluster_model = os.getenv("GROQ_CLUSTER_MODEL", "qwen/qwen3.8-27b")
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=cluster_model,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=20,
             temperature=0.2,
