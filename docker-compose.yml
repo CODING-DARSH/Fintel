@@ -97,18 +97,12 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      TRANSFORMERS_CACHE: /cache/huggingface
+      PORT: "8080"
       PYTHONUNBUFFERED: "1"
-    volumes:
-      - ./src:/app/src
-      - ./db:/app/db
-      - ./config.py:/app/config.py
-      - huggingface_cache:/cache/huggingface
     ports:
       - "8090:8080"
     networks:
       - fintel_net
-
   # ── Pipeline ─────────────────────────────────────────────────────────────────
   pipeline:
     build:

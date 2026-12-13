@@ -1,0 +1,21 @@
+# Secrets — never bake into an image
+.env
+.env.*
+
+# Big local data and backups
+data/
+neo4j.dump
+*.html
+
+# Notes and docs (requirements files are re-included below)
+*.txt
+!requirements*.txt
+*.md
+*.MD
+
+# Dev junk
+__pycache__/
+*.pyc
+.git/
+.vscode/
+frontend/

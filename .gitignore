@@ -18,7 +18,7 @@ build/
 .venv/
 venv/
 env/
-
+frontend/node_modules
 # ── Data — too large for git, managed via Docker volumes ──────────────────────
 data/raw/
 data/processed/

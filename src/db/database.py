@@ -10,9 +10,10 @@
 #    handle connection pooling automatically, and swap the backend (e.g.
 #    to SQLite for local testing) by changing one URL string."
 
+from __future__ import annotations
+
 import json
 import logging
-import pandas as pd
 from pathlib import Path
 from typing import Optional
 from sqlalchemy import create_engine, text
@@ -23,6 +24,19 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from config import DB_URL
 
 log = logging.getLogger(__name__)
+
+
+class _LazyPandas:
+    """Imports pandas on first use. The API only reads/writes agent_* tables
+    through SQLAlchemy and never touches DataFrames, so it never pays for pandas."""
+
+    def __getattr__(self, name):
+        import pandas
+
+        return getattr(pandas, name)
+
+
+pd = _LazyPandas()
 
 # ── Engine (singleton) ────────────────────────────────────────────────────────
 # pool_pre_ping=True: tests connection before using it —
