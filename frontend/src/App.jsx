@@ -1,33 +1,20 @@
-import { useEffect, useState } from "react";
-import { submitQuery } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { getDashboardOverview, getStoredTenant, setStoredTenant, submitQuery } from "./api";
 import { useElapsed, useHistory, useQueryResult, useRouteId } from "./hooks";
 import { AnswerView } from "./components/AnswerView";
 import { History } from "./components/History";
+import { RiskDashboard } from "./components/RiskDashboard";
+import { VendorPanel } from "./components/VendorPanel";
+import { AlertsFeed } from "./components/AlertsFeed";
+import { PurchaseOrdersView } from "./components/PurchaseOrdersView";
+import { WorkspaceLoginModal } from "./components/WorkspaceLoginModal";
 
-const THEMES = [
-  ["mono", "Mono"],
-  ["ledger", "Dark"],
-  ["sage", "Sage"],
+const NAV_TABS = [
+  ["radar", "Risk Radar"],
+  ["alerts", "Early Warnings"],
+  ["erp", "ERP & PO Sync"],
+  ["research", "AI Deep Research"],
 ];
-
-function useTheme() {
-  const [theme, setTheme] = useState(() => {
-    try {
-      return localStorage.getItem("fintel-theme") || "mono";
-    } catch {
-      return "mono";
-    }
-  });
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem("fintel-theme", theme);
-    } catch {
-      /* storage blocked: the theme still applies for this visit */
-    }
-  }, [theme]);
-  return [theme, setTheme];
-}
 
 const EXAMPLES = [
   "How exposed is Amazon to rising fuel and logistics costs, and has it disclosed any mitigation strategy?",
@@ -36,13 +23,48 @@ const EXAMPLES = [
 ];
 
 export default function App() {
-  const [theme, setTheme] = useTheme();
   const [id, go] = useRouteId();
+  const [activeTab, setActiveTab] = useState(() => (id ? "research" : "radar"));
+  const [selectedTicker, setSelectedTicker] = useState(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [tenant, setTenant] = useState(() => getStoredTenant());
+
+  const [overview, setOverview] = useState(null);
+  const [ovLoading, setOvLoading] = useState(true);
+  const [ovError, setOvError] = useState(null);
+
   const history = useHistory();
   const state = useQueryResult(id, history.refresh);
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
+
+  // Enforce clean white corporate theme
+  useEffect(() => {
+    document.documentElement.dataset.theme = "mono";
+  }, []);
+
+  const loadOverview = useCallback(() => {
+    setOvLoading(true);
+    setOvError(null);
+    getDashboardOverview()
+      .then((res) => {
+        setOverview(res);
+        if (res?.tenant) {
+          setTenant(res.tenant);
+        }
+      })
+      .catch((err) => setOvError(err?.message || "Could not load corporate dashboard."))
+      .finally(() => setOvLoading(false));
+  }, []);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  useEffect(() => {
+    if (id) setActiveTab("research");
+  }, [id]);
 
   const working = state.result?.status === "pending" || state.result?.status === "running";
   const elapsed = useElapsed(!!working);
@@ -69,113 +91,194 @@ export default function App() {
     send();
   }
 
-  return (
-    <div className="shell">
-      <aside className="rail" aria-label="Past questions">
-        <a className="brand" href="#/" onClick={() => go(null)}>
-          Fintel
-        </a>
-        <History items={history.items} error={history.error} activeId={id} onPick={go} />
-        <div className="themes" role="group" aria-label="Color theme">
-          {THEMES.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={theme === key ? "theme-btn is-on" : "theme-btn"}
-              aria-pressed={theme === key}
-              onClick={() => setTheme(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </aside>
+  function handleDeepAsk(promptText) {
+    setSelectedTicker(null);
+    setText(promptText);
+    go(null);
+    setActiveTab("research");
+  }
 
-      <main className="main">
-        <form className="ask" onSubmit={onSubmit}>
-          <label htmlFor="q" className="ask-label">
-            Ask about SEC filings, company risks and how they connect
-          </label>
-          <textarea
-            id="q"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+  function handleCompanyLoggedIn(newTenant) {
+    setStoredTenant(newTenant);
+    setTenant(newTenant);
+    setSelectedTicker(null);
+    loadOverview();
+  }
+
+  function handleCompanyLogout() {
+    setStoredTenant(null);
+    setTenant(null);
+    setSelectedTicker(null);
+    loadOverview();
+  }
+
+  const activeCompanyName = overview?.tenant?.company_name || tenant?.company_name || "Meridian Global Enterprise";
+  const activeErp = overview?.tenant?.erp_system || tenant?.erp_system || "ERP";
+
+  return (
+    <div className="corp-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="topbar-left">
+            <a
+              className="brand-mark"
+              href="#/"
+              onClick={(e) => {
                 e.preventDefault();
-                send();
-              }
-            }}
-            rows={3}
-            maxLength={1000}
-            placeholder="e.g. How exposed is Nvidia to Taiwan manufacturing risk?"
-          />
-          <div className="ask-row">
-            <span className="hint">Ctrl + Enter to send</span>
-            <button type="submit" disabled={tooShort || submitting}>
-              {submitting ? "Sending…" : "Ask"}
+                go(null);
+                setActiveTab("radar");
+              }}
+            >
+              Fintel
+            </a>
+            <span className="company-pill" title="Active Company Workspace">
+              <span className="company-dot" />
+              <strong>{activeCompanyName}</strong>
+              <span className="company-erp">{activeErp}</span>
+            </span>
+          </div>
+
+          <nav className="topnav" aria-label="Workspace views">
+            {NAV_TABS.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={activeTab === key ? "topnav-btn is-on" : "topnav-btn"}
+                onClick={() => {
+                  setActiveTab(key);
+                  if (key !== "research") go(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="topbar-right">
+            <button type="button" className="btn-login" onClick={() => setAuthOpen(true)}>
+              {tenant && !tenant.is_default ? "Switch Company" : "Company Login"}
             </button>
           </div>
-          {formError && (
-            <p className="notice notice-error" role="alert">
-              {formError}
-            </p>
-          )}
-        </form>
+        </div>
+      </header>
 
-        {!id && (
-          <section className="hero">
-            <svg className="hero-art" viewBox="0 0 240 160" aria-hidden="true">
-              <g className="hero-edges">
-                <line x1="30" y1="120" x2="90" y2="60" />
-                <line x1="90" y1="60" x2="160" y2="90" />
-                <line x1="160" y1="90" x2="210" y2="30" />
-                <line x1="90" y1="60" x2="120" y2="20" />
-                <line x1="160" y1="90" x2="190" y2="140" />
-                <line x1="30" y1="120" x2="100" y2="140" />
-                <line x1="100" y1="140" x2="160" y2="90" />
-              </g>
-              <g className="hero-nodes">
-                <circle cx="30" cy="120" r="5" />
-                <circle cx="90" cy="60" r="8" />
-                <circle cx="160" cy="90" r="6" />
-                <circle cx="210" cy="30" r="4" />
-                <circle cx="120" cy="20" r="4" />
-                <circle cx="190" cy="140" r="5" />
-                <circle cx="100" cy="140" r="4" />
-              </g>
-            </svg>
-            <h2>Ask a question. See the passage that backs the answer.</h2>
-            <p>
-              Fintel searches SEC filings and a graph of how companies, risks and suppliers connect, then shows the
-              exact text behind every claim.
-            </p>
-            <ul className="starters">
-              {EXAMPLES.map((ex) => (
-                <li key={ex}>
-                  <button type="button" className="starter" onClick={() => setText(ex)}>
-                    <span>{ex}</span>
-                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                      <path d="M3 8h9M8.5 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                    </svg>
+      <main className="centered-main">
+        {activeTab === "radar" && (
+          <RiskDashboard
+            data={overview}
+            loading={ovLoading}
+            error={ovError}
+            onRefresh={loadOverview}
+            onSelectVendor={setSelectedTicker}
+            onDeepAsk={handleDeepAsk}
+          />
+        )}
+
+        {activeTab === "alerts" && (
+          <AlertsFeed
+            key={tenant?.tenant_id || "default"}
+            onSelectVendor={setSelectedTicker}
+          />
+        )}
+
+        {activeTab === "erp" && (
+          <PurchaseOrdersView
+            key={tenant?.tenant_id || "default"}
+            onUploaded={loadOverview}
+            onSelectVendor={setSelectedTicker}
+          />
+        )}
+
+        {activeTab === "research" && (
+          <div className="research-grid">
+            <div className="research-main">
+              <form className="ask panel" onSubmit={onSubmit}>
+                <label htmlFor="q" className="ask-label">
+                  AI Deep Research (runs multi-agent synthesis on demand)
+                </label>
+                <textarea
+                  id="q"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                  rows={3}
+                  maxLength={1000}
+                  placeholder="e.g. How exposed is Nvidia to Taiwan manufacturing risk?"
+                />
+                <div className="ask-row">
+                  <span className="hint">Ctrl + Enter to send</span>
+                  <button type="submit" className="btn-primary-sm" disabled={tooShort || submitting}>
+                    {submitting ? "Sending…" : "Ask"}
                   </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+                </div>
+                {formError && (
+                  <p className="notice notice-error" role="alert">
+                    {formError}
+                  </p>
+                )}
+              </form>
 
-        {id && state.notFound && (
-          <p className="notice notice-error">That question doesn't exist. It may have been removed.</p>
+              {!id && (
+                <section className="hero panel">
+                  <h2>Ask a question. See the passage that backs the answer.</h2>
+                  <p className="muted">
+                    Fintel searches SEC filings and a graph of how companies, risks and suppliers connect, then shows the
+                    exact text behind every claim.
+                  </p>
+                  <ul className="starters">
+                    {EXAMPLES.map((ex) => (
+                      <li key={ex}>
+                        <button type="button" className="starter" onClick={() => setText(ex)}>
+                          <span>{ex}</span>
+                          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                            <path d="M3 8h9M8.5 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                          </svg>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {id && state.notFound && (
+                <p className="notice notice-error">That question doesn't exist. It may have been removed.</p>
+              )}
+              {id && state.loading && !state.result && <p className="muted">Loading…</p>}
+              {id && state.error && (
+                <p className="notice notice-error" role="alert">
+                  {state.error}
+                </p>
+              )}
+              {state.result && <AnswerView result={state.result} elapsed={elapsed} onFollowUp={(q) => setText(q)} />}
+            </div>
+
+            <aside className="panel research-history" aria-label="Past questions">
+              <div className="rail-label" style={{ margin: "0 0 10px" }}>Past Investigations</div>
+              <History items={history.items} error={history.error} activeId={id} onPick={go} />
+            </aside>
+          </div>
         )}
-        {id && state.loading && !state.result && <p className="muted">Loading…</p>}
-        {id && state.error && (
-          <p className="notice notice-error" role="alert">
-            {state.error}
-          </p>
-        )}
-        {state.result && <AnswerView result={state.result} elapsed={elapsed} onFollowUp={(q) => setText(q)} />}
       </main>
+
+      <VendorPanel
+        ticker={selectedTicker}
+        onClose={() => setSelectedTicker(null)}
+        onSelectVendor={setSelectedTicker}
+        onDeepAsk={handleDeepAsk}
+      />
+
+      <WorkspaceLoginModal
+        open={authOpen}
+        activeTenant={tenant}
+        onClose={() => setAuthOpen(false)}
+        onLoggedIn={handleCompanyLoggedIn}
+        onLogout={handleCompanyLogout}
+      />
     </div>
   );
 }
