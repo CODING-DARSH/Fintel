@@ -7,6 +7,9 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Optional
 
+from dotenv import load_dotenv
+load_dotenv()
+
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -57,7 +60,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "X-API-Key"],
+    allow_headers=["Content-Type", "X-API-Key", "X-Tenant-Id"],
 )
 
 
@@ -193,3 +196,84 @@ def health():
     from src.db.database import db_available
 
     return {"postgres": db_available()}
+
+
+# ── Zero-Compute Corporate Dashboard & Multi-Tenant Routes (0 LLM calls) ────
+
+def resolve_tenant_id(x_tenant_id: Optional[str] = Header(default=None)) -> str:
+    from db.erp_store import DEFAULT_TENANT_ID
+
+    return (x_tenant_id or "").strip() or DEFAULT_TENANT_ID
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3)
+    password: str = Field(min_length=3)
+
+
+class ErpUploadRequest(BaseModel):
+    pos_csv: str = Field(min_length=5)
+    vendors_csv: Optional[str] = None
+
+
+@app.post("/auth/login", dependencies=[Depends(require_key)])
+def auth_login(req: LoginRequest):
+    from db.erp_store import verify_tenant_login
+
+    tenant = verify_tenant_login(req.email, req.password)
+    if not tenant:
+        raise HTTPException(status_code=401, detail="Invalid company email or password")
+    return {"tenant": tenant}
+
+
+@app.get("/auth/tenants", dependencies=[Depends(require_key)])
+def auth_tenants():
+    from db.erp_store import list_tenants_public
+
+    return {"tenants": list_tenants_public()}
+
+
+@app.get("/dashboard/overview", dependencies=[Depends(require_key)])
+def dashboard_overview(tenant_id: str = Depends(resolve_tenant_id)):
+    from src.api.procurement_service import get_procurement_overview
+
+    return get_procurement_overview(tenant_id=tenant_id)
+
+
+@app.get("/dashboard/vendor/{ticker}", dependencies=[Depends(require_key)])
+def dashboard_vendor_detail(ticker: str, tenant_id: str = Depends(resolve_tenant_id)):
+    from src.api.procurement_service import get_vendor_detail
+
+    return get_vendor_detail(ticker, tenant_id=tenant_id)
+
+
+@app.get("/dashboard/alerts", dependencies=[Depends(require_key)])
+def dashboard_alerts(limit: int = 30, tenant_id: str = Depends(resolve_tenant_id)):
+    from src.api.procurement_service import get_early_warning_alerts
+
+    return get_early_warning_alerts(limit=max(1, min(limit, 100)), tenant_id=tenant_id)
+
+
+@app.get("/dashboard/purchase-orders", dependencies=[Depends(require_key)])
+def dashboard_purchase_orders(
+    ticker: Optional[str] = None,
+    limit: int = 100,
+    tenant_id: str = Depends(resolve_tenant_id),
+):
+    from db.erp_store import list_purchase_orders
+
+    return {
+        "purchase_orders": list_purchase_orders(
+            ticker=ticker, limit=max(1, min(limit, 300)), tenant_id=tenant_id
+        )
+    }
+
+
+@app.post("/erp/upload", dependencies=[Depends(require_key)])
+def upload_erp_csv(req: ErpUploadRequest, tenant_id: str = Depends(resolve_tenant_id)):
+    from db.erp_store import ingest_erp_csv
+
+    try:
+        return ingest_erp_csv(req.pos_csv, req.vendors_csv, tenant_id=tenant_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"CSV parse failed: {e}")
