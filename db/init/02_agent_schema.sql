@@ -74,9 +74,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_queries_citations_gin ON agent_queries USIN
 CREATE TABLE IF NOT EXISTS agent_sub_questions (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     query_id         UUID        NOT NULL REFERENCES agent_queries(id) ON DELETE CASCADE,
-    sub_question_id  VARCHAR(50) NOT NULL,   -- e.g. "sq1" — orchestrator's own id, kept as-is
+    sub_question_id  TEXT        NOT NULL,   -- e.g. "sq1" — orchestrator's own id, kept as-is
     text             TEXT        NOT NULL,
-    retrieval_focus  VARCHAR(50) NOT NULL,   -- "macro" | "filing" | "news" | "market" | ...
+    retrieval_focus  TEXT        NOT NULL,   -- "macro" | "filing" | "news" | "market" | ...
     CONSTRAINT uq_sub_question UNIQUE (query_id, sub_question_id)
 );
 
@@ -87,8 +87,8 @@ CREATE INDEX IF NOT EXISTS idx_sub_questions_query_id ON agent_sub_questions(que
 CREATE TABLE IF NOT EXISTS agent_evidence (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     query_id         UUID        NOT NULL REFERENCES agent_queries(id) ON DELETE CASCADE,
-    evidence_id      VARCHAR(50) NOT NULL,   -- e.g. "sq1_ev1" — orchestrator's own id
-    sub_question_id  VARCHAR(50) NOT NULL,   -- e.g. "sq1" — matches agent_sub_questions.sub_question_id
+    evidence_id      TEXT        NOT NULL,   -- e.g. "sq1_ev1" — orchestrator's own id
+    sub_question_id  TEXT        NOT NULL,   -- e.g. "sq1" — matches agent_sub_questions.sub_question_id
 
     -- SourceRef, kept as one jsonb blob — see file header for why.
     -- Shape: {"type": "graph"|"vector", "chunk_id": str|null,
@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS agent_evidence (
     source           JSONB       NOT NULL,
 
     text             TEXT        NOT NULL,   -- full chunk/summary text, UNTRUNCATED
-    primary_entity   VARCHAR(50) NOT NULL,   -- ticker or entity name, e.g. "GM", "china"
+    primary_entity   TEXT        NOT NULL,   -- ticker or entity name, e.g. "GM", "china"
     filing_dates     JSONB       NOT NULL DEFAULT '[]',
 
     reliability      DOUBLE PRECISION NOT NULL,
