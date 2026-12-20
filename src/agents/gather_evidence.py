@@ -67,6 +67,158 @@ def _run_graph(graph: GraphRetriever, pq) -> list:
     return graph.query(pq.graph_query_type, **candidate_kwargs)
 
 
+def _pg_graph_fallback(pq, limit: int = 10) -> list:
+    """
+    Fallback to mirrored Neon Postgres graph_* snapshot tables when Neo4j
+    (e.g. expired AuraDB) returns no results. Returns GraphResult objects so
+    RetrievalMerger, citations, and confidence scoring work unchanged.
+    """
+    try:
+        from sqlalchemy import text
+        from src.db.database import db_available, get_engine
+        from src.retrieval.graph_retriever import GraphResult
+    except Exception:
+        return []
+
+    if not db_available():
+        return []
+
+    tickers = [t.upper() for t in (pq.tickers or [])]
+    geos = [g.lower() for g in (pq.geographies or [])]
+    kws = [w.lower() for w in (pq.keywords or []) if len(w) >= 3][:4]
+    out: list = []
+
+    try:
+        with get_engine().connect() as conn:
+            # 1. Company risks (primary SEC 10-K evidence)
+            if tickers:
+                rows = conn.execute(
+                    text("""
+                        SELECT ticker, category, subcategory, description, severity,
+                               confidence, filing_date, source_chunk
+                        FROM graph_risks
+                        WHERE ticker = ANY(:tickers)
+                        ORDER BY confidence DESC NULLS LAST
+                        LIMIT :lim
+                    """),
+                    {"tickers": tickers, "lim": limit},
+                ).mappings().all()
+            elif kws:
+                pat = f"%{kws[0]}%"
+                rows = conn.execute(
+                    text("""
+                        SELECT ticker, category, subcategory, description, severity,
+                               confidence, filing_date, source_chunk
+                        FROM graph_risks
+                        WHERE LOWER(COALESCE(description, '')) LIKE :pat
+                           OR LOWER(COALESCE(subcategory, '')) LIKE :pat
+                        ORDER BY confidence DESC NULLS LAST
+                        LIMIT :lim
+                    """),
+                    {"pat": pat, "lim": limit},
+                ).mappings().all()
+            else:
+                rows = conn.execute(
+                    text("""
+                        SELECT ticker, category, subcategory, description, severity,
+                               confidence, filing_date, source_chunk
+                        FROM graph_risks
+                        ORDER BY confidence DESC NULLS LAST
+                        LIMIT :lim
+                    """),
+                    {"lim": limit},
+                ).mappings().all()
+
+            for r in rows:
+                out.append(GraphResult(
+                    result_type="company_risk",
+                    primary_entity=r["ticker"],
+                    score=float(r["confidence"] or 0.75),
+                    hop_distance=1,
+                    source_chunks=[r["source_chunk"]] if r["source_chunk"] else [],
+                    filing_dates=[r["filing_date"]] if r["filing_date"] else [],
+                    data={
+                        "ticker": r["ticker"],
+                        "category": r["category"],
+                        "subcategory": r["subcategory"],
+                        "description": r["description"],
+                        "severity": r["severity"],
+                        "filing_date": r["filing_date"],
+                    },
+                ))
+
+            # 2. Supply-chain inputs & geographies
+            if tickers:
+                srows = conn.execute(
+                    text("""
+                        SELECT ticker, input_name, geo_name, edge_type
+                        FROM graph_supply_edges
+                        WHERE ticker = ANY(:tickers)
+                        LIMIT :lim
+                    """),
+                    {"tickers": tickers, "lim": max(4, limit)},
+                ).mappings().all()
+                for r in srows:
+                    out.append(GraphResult(
+                        result_type="supply_chain_dependency" if r["input_name"] else "geographic_exposure",
+                        primary_entity=r["ticker"],
+                        score=0.78,
+                        hop_distance=1,
+                        data={
+                            "ticker": r["ticker"],
+                            "input_name": r["input_name"],
+                            "input": r["input_name"],
+                            "input_type": "supply_input",
+                            "criticality": "high",
+                            "suppliers": [],
+                            "geography": r["geo_name"],
+                            "edge_type": r["edge_type"],
+                        },
+                    ))
+            elif geos:
+                grows = conn.execute(
+                    text("""
+                        SELECT ticker, geography, rel_type, concentration_type, confidence
+                        FROM graph_geographies
+                        WHERE LOWER(COALESCE(geography, '')) LIKE :g
+                        LIMIT :lim
+                    """),
+                    {"g": f"%{geos[0]}%", "lim": limit},
+                ).mappings().all()
+                for r in grows:
+                    out.append(GraphResult(
+                        result_type="geographic_exposure",
+                        primary_entity=r["ticker"],
+                        score=float(r["confidence"] or 0.75),
+                        hop_distance=1,
+                        data=dict(r),
+                    ))
+
+            # 3. Competitors & news when tickers present
+            if tickers:
+                nrows = conn.execute(
+                    text("""
+                        SELECT ticker, title, summary, urgency, event_type, published_date, url, sentiment
+                        FROM graph_news
+                        WHERE ticker = ANY(:tickers)
+                        ORDER BY published_date DESC NULLS LAST
+                        LIMIT 4
+                    """),
+                    {"tickers": tickers},
+                ).mappings().all()
+                for r in nrows:
+                    out.append(GraphResult(
+                        result_type="news_mention",
+                        primary_entity=r["ticker"],
+                        score=0.7,
+                        hop_distance=1,
+                        data=dict(r),
+                    ))
+    except Exception as e:
+        log.warning(f"Postgres snapshot fallback failed in gather_evidence: {e}")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Evidence scoring helpers
 # ---------------------------------------------------------------------------
@@ -327,6 +479,14 @@ def gather_evidence(
         )
     except Exception as e:
         log.warning(f"[{sub_question.id}] vector retrieval failed: {e}")
+
+    # Fallback to Neon Postgres graph_* snapshot when both live Neo4j and vector
+    # retrieval yield nothing (e.g. cloud deploy without AuraDB).
+    if not graph_results:
+        pg_fallback = _pg_graph_fallback(pq, limit=max(k * 2, 8))
+        if pg_fallback:
+            log.info(f"[{sub_question.id}] using {len(pg_fallback)} Neon Postgres snapshot evidence rows")
+            graph_results = pg_fallback
 
     merged = merger.merge(graph_results, vector_results, top_k=k)
 
