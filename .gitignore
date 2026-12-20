@@ -47,6 +47,7 @@ Thumbs.db
 .idea/
 *.swp
 *.html
+!frontend/index.html
 Pipeline_DOCS.md
 roadmap.txt
 rem.txt
