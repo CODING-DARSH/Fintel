@@ -85,27 +85,32 @@ def _pg_graph_fallback(pq, limit: int = 10) -> list:
 
     tickers = [t.upper() for t in (pq.tickers or [])]
     geos = [g.lower() for g in (pq.geographies or [])]
-    kws = [w.lower() for w in (pq.keywords or []) if len(w) >= 3][:4]
+    kws = [w.lower() for w in (pq.keywords or []) if len(w) >= 3][:8]
+    q_terms = set(kws + geos)
     out: list = []
+
+    def _kw_score(text_val: str) -> int:
+        tl = (text_val or "").lower()
+        return sum(1 for term in q_terms if term and term in tl)
 
     try:
         with get_engine().connect() as conn:
-            # 1. Company risks (primary SEC 10-K evidence)
+            # 1. Company risks — fetch broader pool, rank by keyword relevance, deduplicate descriptions
             if tickers:
-                rows = conn.execute(
+                raw_rows = conn.execute(
                     text("""
                         SELECT ticker, category, subcategory, description, severity,
                                confidence, filing_date, source_chunk
                         FROM graph_risks
                         WHERE ticker = ANY(:tickers)
                         ORDER BY confidence DESC NULLS LAST
-                        LIMIT :lim
+                        LIMIT 80
                     """),
-                    {"tickers": tickers, "lim": limit},
+                    {"tickers": tickers},
                 ).mappings().all()
             elif kws:
                 pat = f"%{kws[0]}%"
-                rows = conn.execute(
+                raw_rows = conn.execute(
                     text("""
                         SELECT ticker, category, subcategory, description, severity,
                                confidence, filing_date, source_chunk
@@ -113,21 +118,39 @@ def _pg_graph_fallback(pq, limit: int = 10) -> list:
                         WHERE LOWER(COALESCE(description, '')) LIKE :pat
                            OR LOWER(COALESCE(subcategory, '')) LIKE :pat
                         ORDER BY confidence DESC NULLS LAST
-                        LIMIT :lim
+                        LIMIT 40
                     """),
-                    {"pat": pat, "lim": limit},
+                    {"pat": pat},
                 ).mappings().all()
             else:
-                rows = conn.execute(
+                raw_rows = conn.execute(
                     text("""
                         SELECT ticker, category, subcategory, description, severity,
                                confidence, filing_date, source_chunk
                         FROM graph_risks
                         ORDER BY confidence DESC NULLS LAST
-                        LIMIT :lim
+                        LIMIT 40
                     """),
-                    {"lim": limit},
                 ).mappings().all()
+
+            seen_desc: set[str] = set()
+            ranked_rows = sorted(
+                raw_rows,
+                key=lambda r: (
+                    _kw_score(f"{r['category'] or ''} {r['subcategory'] or ''} {r['description'] or ''}"),
+                    float(r["confidence"] or 0.75),
+                ),
+                reverse=True,
+            )
+            rows = []
+            for r in ranked_rows:
+                norm_key = f"{r['ticker']}::{(r['description'] or '').strip().lower()[:90]}"
+                if norm_key in seen_desc:
+                    continue
+                seen_desc.add(norm_key)
+                rows.append(r)
+                if len(rows) >= limit:
+                    break
 
             for r in rows:
                 out.append(GraphResult(

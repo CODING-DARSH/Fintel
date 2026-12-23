@@ -104,7 +104,45 @@ class QuerySubmitResponse(BaseModel):
     status: str
 
 
-def _run_query_job(query_id: str, query: str, max_reflection_loops: int, k_per_hop: int):
+def _build_tenant_erp_context(tenant_id: str) -> str:
+    """Build a compact ERP summary for the active tenant so AI Deep Research knows their vendors/POs."""
+    try:
+        from db.erp_store import get_tenant, list_vendor_spend
+
+        tenant = get_tenant(tenant_id)
+        vendors = list_vendor_spend(tenant_id=tenant["tenant_id"])
+        if not vendors:
+            return ""
+        total_spend = sum(float(v.get("total_spend_usd") or 0) for v in vendors)
+        total_pos = sum(int(v.get("po_count") or 0) for v in vendors)
+        lines = [
+            f"[Active Company ERP Context — {tenant['company_name']} ({tenant.get('erp_system', 'ERP')})]",
+            f"Total Spend: ${total_spend:,.0f} across {len(vendors)} vendors and {total_pos} active POs.",
+            "Vendors by spend:",
+        ]
+        for v in sorted(vendors, key=lambda x: float(x.get("total_spend_usd") or 0), reverse=True)[:10]:
+            spend = float(v.get("total_spend_usd") or 0)
+            pct = (spend / total_spend * 100.0) if total_spend > 0 else 0.0
+            ticker = v.get("ticker") or "N/A"
+            lead = int(v.get("lead_time_days") or 0)
+            cat = v.get("category") or "General"
+            pos = int(v.get("po_count") or 0)
+            lines.append(
+                f"- {v['vendor_name']} ({ticker}): ${spend:,.0f} ({pct:.1f}%), {lead}d lead time, {cat}, {pos} PO(s)"
+            )
+        return "\n".join(lines)
+    except Exception as e:
+        log.warning(f"Could not build ERP context for tenant {tenant_id!r}: {e}")
+        return ""
+
+
+def _run_query_job(
+    query_id: str,
+    query: str,
+    max_reflection_loops: int,
+    k_per_hop: int,
+    tenant_id: Optional[str] = None,
+):
     """
     Runs in the background (FastAPI's BackgroundTasks — same process,
     after the HTTP response has already gone out). Not a real task
@@ -114,6 +152,7 @@ def _run_query_job(query_id: str, query: str, max_reflection_loops: int, k_per_h
     """
     global _jobs_running
     from db.agent_store import mark_query_running, complete_query, mark_query_error
+    from db.erp_store import DEFAULT_TENANT_ID
 
     try:
         mark_query_running(query_id)
@@ -122,12 +161,16 @@ def _run_query_job(query_id: str, query: str, max_reflection_loops: int, k_per_h
         from src.agents.orchestrator import run
         from src.agents.models.contract import OrchestratorRequest
 
+        tid = (tenant_id or "").strip() or DEFAULT_TENANT_ID
+        erp_ctx = _build_tenant_erp_context(tid)
+        effective_query = f"{erp_ctx}\n\nUser Question: {query}" if erp_ctx else query
+
         request = OrchestratorRequest(
-            query=query,
+            query=effective_query,
             max_reflection_loops=max_reflection_loops,
             k_per_hop=k_per_hop,
         )
-        log.info(f"[{query_id}] Running orchestrator for: {query!r}")
+        log.info(f"[{query_id}] Running orchestrator for tenant={tid!r}: {query!r}")
         response = run(request, call_llm)
 
         ok = complete_query(query_id, response)
@@ -146,9 +189,15 @@ def _run_query_job(query_id: str, query: str, max_reflection_loops: int, k_per_h
 
 
 @app.post("/query", response_model=QuerySubmitResponse, dependencies=[Depends(require_key)])
-def submit_query(req: QueryRequest, request: Request, background_tasks: BackgroundTasks):
+def submit_query(
+    req: QueryRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_tenant_id: Optional[str] = Header(default=None),
+):
     global _jobs_running
     from db.agent_store import create_pending_query
+    from db.erp_store import DEFAULT_TENANT_ID
 
     _check_rate_limit(_client_ip(request))
 
@@ -166,8 +215,9 @@ def submit_query(req: QueryRequest, request: Request, background_tasks: Backgrou
             _jobs_running = max(0, _jobs_running - 1)
         raise HTTPException(status_code=503, detail="Database not reachable — could not create query")
 
+    tenant_id = (x_tenant_id or "").strip() or DEFAULT_TENANT_ID
     background_tasks.add_task(
-        _run_query_job, query_id, req.query, req.max_reflection_loops, req.k_per_hop
+        _run_query_job, query_id, req.query, req.max_reflection_loops, req.k_per_hop, tenant_id
     )
     return QuerySubmitResponse(query_id=query_id, status="pending")
 
